@@ -1,0 +1,282 @@
+"""
+Módulo 2: feature_extractor.py
+------------------------------
+Limpia una curva de luz `PDCSAP_FLUX` en memoria y extrae métricas estadísticas
+y morfológicas enfocadas en **eventos únicos (monotransits)** y **caídas
+asimétricas (posibles exocometas o nubes de polvo)**, sin asumir periodicidad.
+
+Enfoque anti-caja negra:
+- Usa mediana y MAD (desviación absoluta mediana) en lugar de media/desvío
+  clásico para limpiar outliers hacia arriba sin ser engañado por un tránsito
+  profundo ni borrarlo accidentalmente.
+- Suaviza con mediana móvil de ~30 min **solo** para ubicar el mínimo y los
+  bordes de entrada/salida, evitando que un único punto ruidoso dispare una
+  falsa alarma.
+- Si el mínimo cae pegado a un borde del sector o a un hueco de telemetría,
+  lo marca en `cerca_de_hueco` y deja `indice_asimetria_bajada_subida` en `NaN`
+  en lugar de inventar un número.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import lightkurve as lk
+import numpy as np
+from scipy.signal import medfilt
+from scipy.stats import iqr, kurtosis, skew
+
+# Columnas numéricas que alimentarán a Isolation Forest en la Etapa 3
+COLUMNAS_FEATURES_MODELO = [
+    "std",
+    "iqr",
+    "skewness",
+    "kurtosis",
+    "profundidad_relativa",
+    "duracion_horas",
+    "indice_asimetria_bajada_subida",
+]
+
+# Hueco mínimo (en días) que consideramos una pausa de telemetría (~2.4 horas)
+UMBRAL_HUECO_DIAS = 0.10
+# Margen alrededor del mínimo para avisar proximidad a un hueco/borde (~6 horas)
+MARGEN_HUECO_DIAS = 0.25
+
+
+def limpiar_y_normalizar(
+    lc: lk.LightCurve,
+    sigma_superior: float = 5.0,
+) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Convierte una `LightCurve` en arreglos `(tiempo, flujo_normalizado)` limpios:
+
+    1. Descarta valores `NaN` o infinitos en tiempo y flujo.
+    2. Ordena cronológicamente para que las diferencias temporales sean positivas.
+    3. Normaliza dividiendo por la **mediana** (el nivel base quieto ≈ 1.0).
+    4. Recorta picos bruscos **solo hacia arriba** (rayos cósmicos / fulguraciones
+       de un punto) usando sigma robusta basada en MAD (`1.4826 * MAD`),
+       conservando intactas todas las caídas de brillo hacia abajo.
+    """
+    tiempo = np.asarray(lc.time.value, dtype=float)
+    flujo = np.asarray(lc.flux.value, dtype=float)
+
+    validos = np.isfinite(tiempo) & np.isfinite(flujo)
+    tiempo = tiempo[validos]
+    flujo = flujo[validos]
+
+    if tiempo.size < 10:
+        raise ValueError(f"Curva demasiado corta tras quitar NaNs ({tiempo.size} puntos).")
+
+    orden = np.argsort(tiempo)
+    tiempo = tiempo[orden]
+    flujo = flujo[orden]
+
+    mediana = float(np.median(flujo))
+    if mediana == 0.0:
+        raise ValueError("La mediana del flujo es 0; no se puede normalizar.")
+    flujo_norm = flujo / mediana
+
+    # Estimador robusto de dispersión (equivale a 1 sigma en una normal)
+    mad = float(np.median(np.abs(flujo_norm - 1.0)))
+    sigma_robusta = 1.4826 * mad
+
+    if sigma_robusta > 0.0:
+        techo = 1.0 + sigma_superior * sigma_robusta
+        sin_picos = flujo_norm <= techo
+        tiempo = tiempo[sin_picos]
+        flujo_norm = flujo_norm[sin_picos]
+
+    if tiempo.size < 10:
+        raise ValueError(f"Curva demasiado corta tras limpiar picos ({tiempo.size} puntos).")
+
+    return tiempo, flujo_norm
+
+
+def calcular_estadisticas_globales(flujo: np.ndarray) -> dict[str, float]:
+    """
+    Calcula métricas globales de forma y dispersión sobre el flujo normalizado:
+    - `std`: desviación estándar clásica (sensible a caídas profundas).
+    - `iqr`: rango intercuartil (P75 - P25; mide el ruido base sin dejarse
+      alterar por un tránsito aislado).
+    - `skewness`: asimetría. Colas hacia abajo (tránsitos/exocometas) producen
+      valores **negativos**.
+    - `kurtosis`: curtosis de exceso (Fisher). Ruido gaussiano ≈ 0; caídas
+      abruptas y profundas producen valores **positivos altos**.
+    """
+    std_val = float(np.std(flujo, ddof=1)) if flujo.size > 1 else 0.0
+    iqr_val = float(iqr(flujo)) if flujo.size > 1 else 0.0
+
+    if std_val == 0.0 or flujo.size < 4:
+        skew_val = 0.0
+        kurt_val = 0.0
+    else:
+        skew_val = float(skew(flujo, bias=False))
+        kurt_val = float(kurtosis(flujo, fisher=True, bias=False))
+
+    return {
+        "std": round(std_val, 8),
+        "iqr": round(iqr_val, 8),
+        "skewness": round(skew_val, 6),
+        "kurtosis": round(kurt_val, 6),
+    }
+
+
+def suavizar_para_deteccion(
+    tiempo: np.ndarray,
+    flujo: np.ndarray,
+    ventana_minutos: float = 30.0,
+) -> np.ndarray:
+    """
+    Aplica una mediana móvil (~30 min por defecto) únicamente para ubicar el
+    mínimo principal y los bordes del evento sin confundir un único punto de
+    ruido con una caída real.
+
+    Se aplica por separado en cada segmento continuo (separado por huecos
+    `dt > UMBRAL_HUECO_DIAS`) para que el suavizado nunca mezcle datos de ambos
+    lados de una pausa de telemetría.
+    """
+    dt_dias = float(np.median(np.diff(tiempo)))
+    if dt_dias <= 0:
+        return flujo.copy()
+
+    ventana_dias = ventana_minutos / (24.0 * 60.0)
+    k_base = int(round(ventana_dias / dt_dias))
+    if k_base % 2 == 0:
+        k_base += 1
+    k_base = max(3, min(k_base, 51))
+
+    cortes = np.where(np.diff(tiempo) > UMBRAL_HUECO_DIAS)[0] + 1
+    indices_segmentos = np.split(np.arange(tiempo.size), cortes)
+    salida = flujo.copy()
+
+    for seg in indices_segmentos:
+        if seg.size < 3:
+            continue
+        max_k = seg.size if seg.size % 2 == 1 else seg.size - 1
+        k = max(3, min(k_base, max_k))
+        salida[seg] = medfilt(flujo[seg], kernel_size=k)
+
+    return np.asarray(salida, dtype=float)
+
+
+def _detectar_cercania_hueco(tiempo: np.ndarray, t_evento: float) -> bool:
+    """
+    Indica si `t_evento` cae cerca del inicio/fin del sector o de un hueco de
+    telemetría (`dt > 0.10 d`), una causa muy común de falsos monotransits.
+    """
+    if (t_evento - tiempo[0]) <= MARGEN_HUECO_DIAS or (tiempo[-1] - t_evento) <= MARGEN_HUECO_DIAS:
+        return True
+
+    dts = np.diff(tiempo)
+    indices_hueco = np.where(dts > UMBRAL_HUECO_DIAS)[0]
+    for i in indices_hueco:
+        if abs(tiempo[i] - t_evento) <= MARGEN_HUECO_DIAS or abs(tiempo[i + 1] - t_evento) <= MARGEN_HUECO_DIAS:
+            return True
+    return False
+
+
+def analizar_evento_principal(
+    tiempo: np.ndarray,
+    flujo: np.ndarray,
+    umbral_fraccion: float = 0.15,
+    ventana_minutos: float = 30.0,
+) -> dict[str, Any]:
+    """
+    Ubica el mínimo principal (`t_evento_btjd`), mide su profundidad, duración
+    aproximada e **`indice_asimetria_bajada_subida`**:
+
+        indice = (dur_subida - dur_bajada) / (dur_subida + dur_bajada)
+
+    Interpretación:
+    - Cercano a `0.0`: caída simétrica (monotransit planetario o binaria).
+    - `> +0.30`: bajada rápida + recuperación lenta (posible exocometa / polvo).
+    - `< -0.30`: bajada lenta + recuperación rápida (revisar posible artefacto).
+    - `NaN`: si el evento queda truncado por un hueco o borde del sector.
+    """
+    flujo_suave = suavizar_para_deteccion(tiempo, flujo, ventana_minutos=ventana_minutos)
+    idx_min = int(np.argmin(flujo_suave))
+    t_evento = float(tiempo[idx_min])
+    linea_base = float(np.median(flujo_suave))
+    profundidad = float(max(0.0, linea_base - flujo_suave[idx_min]))
+    cerca_de_hueco = _detectar_cercania_hueco(tiempo, t_evento)
+
+    if profundidad <= 0.0:
+        return {
+            "t_evento_btjd": round(t_evento, 6),
+            "profundidad_relativa": 0.0,
+            "duracion_horas": 0.0,
+            "dur_bajada_horas": 0.0,
+            "dur_subida_horas": 0.0,
+            "indice_asimetria_bajada_subida": float("nan"),
+            "cerca_de_hueco": cerca_de_hueco,
+        }
+
+    # Borde cuando la curva suavizada se mantiene claramente por debajo de la base
+    umbral_borde = linea_base - umbral_fraccion * profundidad
+
+    idx_izq = idx_min
+    truncado_izq = False
+    while idx_izq > 0 and flujo_suave[idx_izq - 1] < umbral_borde:
+        if (tiempo[idx_izq] - tiempo[idx_izq - 1]) > UMBRAL_HUECO_DIAS:
+            truncado_izq = True
+            break
+        idx_izq -= 1
+    if (idx_izq == 0 and flujo_suave[0] < umbral_borde) or (
+        idx_izq > 0 and (tiempo[idx_izq] - tiempo[idx_izq - 1]) > UMBRAL_HUECO_DIAS
+    ):
+        truncado_izq = True
+
+    idx_der = idx_min
+    truncado_der = False
+    ultimo = tiempo.size - 1
+    while idx_der < ultimo and flujo_suave[idx_der + 1] < umbral_borde:
+        if (tiempo[idx_der + 1] - tiempo[idx_der]) > UMBRAL_HUECO_DIAS:
+            truncado_der = True
+            break
+        idx_der += 1
+    if (idx_der == ultimo and flujo_suave[ultimo] < umbral_borde) or (
+        idx_der < ultimo and (tiempo[idx_der + 1] - tiempo[idx_der]) > UMBRAL_HUECO_DIAS
+    ):
+        truncado_der = True
+
+    dur_bajada_h = float((t_evento - tiempo[idx_izq]) * 24.0)
+    dur_subida_h = float((tiempo[idx_der] - t_evento) * 24.0)
+    duracion_total_h = dur_bajada_h + dur_subida_h
+
+    if truncado_izq or truncado_der or duracion_total_h <= 0.0:
+        asimetria = float("nan")
+    else:
+        asimetria = (dur_subida_h - dur_bajada_h) / duracion_total_h
+
+    return {
+        "t_evento_btjd": round(t_evento, 6),
+        "profundidad_relativa": round(profundidad, 6),
+        "duracion_horas": round(duracion_total_h, 3),
+        "dur_bajada_horas": round(dur_bajada_h, 3),
+        "dur_subida_horas": round(dur_subida_h, 3),
+        "indice_asimetria_bajada_subida": round(asimetria, 4) if np.isfinite(asimetria) else float("nan"),
+        "cerca_de_hueco": cerca_de_hueco,
+    }
+
+
+def extraer_features(registro_curva: dict[str, Any]) -> dict[str, Any]:
+    """
+    Punto de entrada principal del Módulo 2.
+    Recibe un diccionario entregado por `batch_fetcher.iterar_lote_en_memoria`
+    y devuelve una fila plana de métricas lista para `anomaly_detector.py`.
+    """
+    tiempo, flujo_norm = limpiar_y_normalizar(registro_curva["lightcurve"])
+    globales = calcular_estadisticas_globales(flujo_norm)
+    evento = analizar_evento_principal(tiempo, flujo_norm)
+
+    return {
+        "tic_id": str(registro_curva["tic_id"]),
+        "sector": int(registro_curva["sector"]),
+        "tmag": registro_curva.get("tmag"),
+        "es_toi_conocido": bool(registro_curva.get("es_toi_conocido", False)),
+        "fuente": registro_curva.get("fuente", "NASA/MAST TESS SPOC PDCSAP_FLUX"),
+        "url_fuente": registro_curva.get("url_fuente", ""),
+        "num_puntos": int(tiempo.size),
+        **globales,
+        **evento,
+    }

@@ -1,0 +1,150 @@
+"""
+Pruebas unitarias offline para la Etapa 1 (`batch_fetcher.py`) y la Etapa 2
+(`feature_extractor.py`) del pipeline de eventos raros.
+"""
+
+from __future__ import annotations
+
+import math
+import sys
+from pathlib import Path
+
+import lightkurve as lk
+import numpy as np
+import pandas as pd
+
+SRC_DIR = Path(__file__).resolve().parent.parent / "src"
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+
+import batch_fetcher  # noqa: E402
+import feature_extractor  # noqa: E402
+
+
+def _curva_base(duracion_dias: float = 10.0, paso_min: float = 2.0) -> tuple[np.ndarray, np.ndarray]:
+    rng = np.random.default_rng(7)
+    tiempo = np.arange(0.0, duracion_dias, paso_min / (24.0 * 60.0))
+    flujo = 1.0 + rng.normal(0.0, 0.0003, size=tiempo.size)
+    return tiempo, flujo
+
+
+def test_normalizar_tic_id_y_filtro_toi() -> None:
+    assert batch_fetcher.normalizar_tic_id("TIC 100100827") == "100100827"
+    assert batch_fetcher.normalizar_tic_id("100100827.0") == "100100827"
+
+    df = pd.DataFrame(
+        {
+            "TICID": [101, 102, 103, 104],
+            "Tmag": [8.5, 7.2, 12.1, 9.0],
+            "RA": [10.0, 11.0, 12.0, 13.0],
+            "Dec": [-20.0, -21.0, -22.0, -23.0],
+        }
+    )
+    estrellas, resumen = batch_fetcher.filtrar_estrellas_sector_df(
+        df_sector=df,
+        sector=2,
+        batch_size=10,
+        tmag_max=10.0,
+        exclusiones={"102"},
+        excluir_conocidos=True,
+    )
+    ids = [e["tic_id"] for e in estrellas]
+    assert ids == ["101", "104"]  # 102 excluida por TOI, 103 excluida por Tmag
+    assert resumen["excluidas_toi_o_confirmados"] == 1
+    assert all(e["es_toi_conocido"] is False for e in estrellas)
+
+
+def test_limpiar_y_normalizar_quita_picos_superiores_pero_conserva_caida() -> None:
+    tiempo, flujo = _curva_base()
+    # Inyectamos pico hacia arriba (rayo cósmico), NaN y caída profunda hacia abajo
+    flujo[100] = 1.25
+    flujo[200] = np.nan
+    caida = (tiempo >= 4.0) & (tiempo <= 4.3)
+    flujo[caida] -= 0.02
+
+    lc = lk.LightCurve(time=tiempo, flux=flujo * 1000.0)
+    t_limpio, f_limpio = feature_extractor.limpiar_y_normalizar(lc)
+
+    assert np.all(np.isfinite(f_limpio))
+    assert np.max(f_limpio) < 1.05
+    assert np.min(f_limpio) < 0.985
+
+
+def test_monotransit_simetrico_da_asimetria_cercana_a_cero() -> None:
+    tiempo, flujo = _curva_base()
+    t0 = 5.0
+    mitad = 0.25  # 6 h bajada + 6 h subida (simétrico en V/triángulo suave)
+    dist = np.abs(tiempo - t0)
+    en_evento = dist < mitad
+    flujo[en_evento] -= 0.015 * (1.0 - dist[en_evento] / mitad)
+
+    lc = lk.LightCurve(time=tiempo, flux=flujo)
+    feats = feature_extractor.extraer_features(
+        {"tic_id": "999001", "sector": 2, "tmag": 8.5, "es_toi_conocido": False, "lightcurve": lc}
+    )
+
+    assert abs(feats["t_evento_btjd"] - t0) < 0.05
+    assert feats["profundidad_relativa"] > 0.012
+    assert abs(feats["indice_asimetria_bajada_subida"]) < 0.15
+    assert feats["skewness"] < -2.0
+    assert feats["kurtosis"] > 10.0
+    assert feats["cerca_de_hueco"] is False
+
+
+def test_exocometa_bajada_rapida_subida_lenta_da_asimetria_positiva() -> None:
+    tiempo, flujo = _curva_base()
+    t0 = 4.5
+    dur_bajada = 0.08  # ~1.9 horas
+    dur_subida = 0.45  # ~10.8 horas (cola larga de polvo)
+
+    bajada = (tiempo >= t0 - dur_bajada) & (tiempo < t0)
+    subida = (tiempo >= t0) & (tiempo <= t0 + dur_subida)
+    flujo[bajada] -= 0.015 * ((tiempo[bajada] - (t0 - dur_bajada)) / dur_bajada)
+    flujo[subida] -= 0.015 * (1.0 - (tiempo[subida] - t0) / dur_subida)
+
+    lc = lk.LightCurve(time=tiempo, flux=flujo)
+    feats = feature_extractor.extraer_features(
+        {"tic_id": "999002", "sector": 2, "tmag": 9.1, "es_toi_conocido": False, "lightcurve": lc}
+    )
+
+    assert feats["indice_asimetria_bajada_subida"] > 0.45
+    assert feats["dur_subida_horas"] > feats["dur_bajada_horas"] * 2.5
+
+
+def test_perfil_invertido_bajada_lenta_subida_rapida_da_asimetria_negativa() -> None:
+    tiempo, flujo = _curva_base()
+    t0 = 5.5
+    dur_bajada = 0.45
+    dur_subida = 0.08
+
+    bajada = (tiempo >= t0 - dur_bajada) & (tiempo < t0)
+    subida = (tiempo >= t0) & (tiempo <= t0 + dur_subida)
+    flujo[bajada] -= 0.015 * ((tiempo[bajada] - (t0 - dur_bajada)) / dur_bajada)
+    flujo[subida] -= 0.015 * (1.0 - (tiempo[subida] - t0) / dur_subida)
+
+    lc = lk.LightCurve(time=tiempo, flux=flujo)
+    feats = feature_extractor.extraer_features(
+        {"tic_id": "999003", "sector": 2, "tmag": 9.1, "es_toi_conocido": False, "lightcurve": lc}
+    )
+
+    assert feats["indice_asimetria_bajada_subida"] < -0.45
+
+
+def test_evento_pegado_a_hueco_marca_flag_y_asimetria_nan() -> None:
+    tiempo, flujo = _curva_base()
+    # Creamos un hueco artificial entre t=4.95 y t=5.40 (> 0.1 d)
+    mascara_datos = (tiempo < 4.95) | (tiempo > 5.40)
+    tiempo = tiempo[mascara_datos]
+    flujo = flujo[mascara_datos]
+
+    # Caída justo antes del hueco (truncada del lado derecho)
+    en_evento = (tiempo >= 4.70) & (tiempo < 4.95)
+    flujo[en_evento] -= 0.02 * ((tiempo[en_evento] - 4.70) / 0.25)
+
+    lc = lk.LightCurve(time=tiempo, flux=flujo)
+    feats = feature_extractor.extraer_features(
+        {"tic_id": "999004", "sector": 2, "tmag": 8.0, "es_toi_conocido": False, "lightcurve": lc}
+    )
+
+    assert feats["cerca_de_hueco"] is True
+    assert math.isnan(feats["indice_asimetria_bajada_subida"])
