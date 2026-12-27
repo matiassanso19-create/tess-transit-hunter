@@ -21,6 +21,8 @@ from typing import Any
 from urllib.parse import quote
 
 import lightkurve as lk
+from astroquery.mast import Observations, conf as mast_conf
+from astroquery.mast.discovery_portal import PortalAPI
 from dotenv import load_dotenv
 
 # Constantes por defecto si no existe un archivo .env
@@ -46,6 +48,15 @@ def cargar_configuracion() -> dict[str, Any]:
     raw_dir = Path(os.getenv("DATA_RAW_DIR", "data/raw"))
     author = os.getenv("TESS_AUTHOR", "SPOC").strip()
     exptime = int(os.getenv("TESS_EXPTIME", "120"))
+    mast_timeout = int(os.getenv("MAST_TIMEOUT_SEG", "45"))
+
+    # Evita que una consulta lenta a MAST quede colgada 10 minutos (default=600 s).
+    # Astroquery copia el valor al importar el módulo, por eso lo aplicamos también
+    # sobre PortalAPI y la conexión activa de Observations.
+    mast_conf.timeout = mast_timeout
+    PortalAPI.TIMEOUT = mast_timeout
+    if hasattr(Observations, "_portal_api_connection"):
+        Observations._portal_api_connection.TIMEOUT = mast_timeout
 
     targets_env = os.getenv("DEFAULT_TARGETS", "").strip()
     if targets_env:
@@ -60,6 +71,7 @@ def cargar_configuracion() -> dict[str, Any]:
         "raw_dir": raw_dir,
         "author": author,
         "exptime": exptime,
+        "mast_timeout": mast_timeout,
         "targets": targets,
         "manifest_path": raw_dir / NOMBRE_MANIFIESTO,
     }
@@ -210,16 +222,17 @@ def guardar_manifiesto(registros_nuevos: list[dict[str, Any]], ruta_manifiesto: 
 def main() -> None:
     """Orquesta la descarga de la lista chica de estrellas de prueba."""
     config = cargar_configuracion()
-    print("=== tess-transit-hunter | Etapa 1: fetcher.py ===")
-    print(f"Carpeta destino : {config['raw_dir']}")
-    print(f"Pipeline / cad. : {config['author']} / {config['exptime']}s")
-    print(f"Estrellas ({len(config['targets'])})   : {', '.join(config['targets'])}\n")
+    print("=== tess-transit-hunter | Etapa 1: fetcher.py ===", flush=True)
+    print(f"Carpeta destino : {config['raw_dir']}", flush=True)
+    print(f"Pipeline / cad. : {config['author']} / {config['exptime']}s", flush=True)
+    print(f"Timeout MAST    : {config['mast_timeout']}s", flush=True)
+    print(f"Estrellas ({len(config['targets'])})   : {', '.join(config['targets'])}\n", flush=True)
 
     registros: list[dict[str, Any]] = []
     errores: list[tuple[str, str]] = []
 
     for id_estrella in config["targets"]:
-        print(f"[{id_estrella}]")
+        print(f"[{id_estrella}]", flush=True)
         try:
             fila = buscar_curva_tess(
                 id_estrella=id_estrella,
