@@ -143,3 +143,31 @@ def test_marcar_epocas_simultaneas_detecta_sistematica() -> None:
     assert res["posible_evento_simultaneo"].tolist() == [True, True, True, False]
 
 
+def test_exportar_append_y_progreso_campana(tmp_path: Path) -> None:
+    ruta_csv = tmp_path / "monotransits_candidatos.csv"
+    f1 = {col: "" for col in anomaly_detector.COLUMNAS_CSV}
+    f1.update({"tic_id": "111", "sector": 2, "profundidad_relativa": 0.01})
+    f2 = {col: "" for col in anomaly_detector.COLUMNAS_CSV}
+    f2.update({"tic_id": "222", "sector": 2, "profundidad_relativa": 0.02})
+    anomaly_detector.exportar_csv(pd.DataFrame([f1]), ruta_csv, append=False)
+    anomaly_detector.exportar_csv(pd.DataFrame([f1, f2]), ruta_csv, append=True)
+    leido = pd.read_csv(ruta_csv, dtype={"tic_id": str})
+    assert list(leido["tic_id"]) == ["111", "222"]
+
+    ruta_prog = tmp_path / "progreso_campana.json"
+    anomaly_detector.registrar_progreso_campana(
+        ruta_prog,
+        {"sector": 2, "offset": 0, "batch_size": 250, "escaneadas_ok": 250, "sobrevivientes": 1},
+    )
+    res2 = anomaly_detector.registrar_progreso_campana(
+        ruta_prog,
+        {"sector": 2, "offset": 250, "batch_size": 500, "escaneadas_ok": 500, "sobrevivientes": 2},
+    )
+    assert res2["total_escaneadas_ok"] == 750
+    assert res2["cantidad_lotes"] == 2
+
+    cfg = anomaly_detector.cargar_configuracion()
+    assert "progress_path" in cfg and "max_prof" in cfg
+
+
+

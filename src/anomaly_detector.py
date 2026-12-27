@@ -105,6 +105,7 @@ def cargar_configuracion() -> dict[str, Any]:
         "processed_dir": processed_dir,
         "reports_dir": reports_dir,
         "csv_path": processed_dir / NOMBRE_CSV_SALIDA,
+        "progress_path": processed_dir / "progreso_campana.json",
         "cache_path": cache_path,
         "sector": int(os.getenv("TESS_SECTOR", "2")),
         "batch_size": int(os.getenv("BATCH_SIZE", "250")),
@@ -116,6 +117,7 @@ def cargar_configuracion() -> dict[str, Any]:
         "filtrar_repetitivos": os.getenv("FILTRAR_REPETITIVOS", "true").strip().lower()
         in {"1", "true", "si", "sí", "yes"},
         "min_prof_iqr": float(os.getenv("MIN_PROF_IQR", "4.0")),
+        "max_prof": float(os.getenv("MAX_PROF", "0.03")),
         "mast_timeout": int(os.getenv("MAST_TIMEOUT_SEG", "45")),
         "top_n_raw_save": int(os.getenv("TOP_N_RAW_SAVE", "20")),
         "top_n_reports": int(os.getenv("TOP_N_REPORTS", "20")),
@@ -246,11 +248,73 @@ def puntuar_anomalias(
     return df[COLUMNAS_CSV]
 
 
-def exportar_csv(df: pd.DataFrame, ruta_csv: Path) -> None:
-    """Guarda `data/processed/monotransits_candidatos.csv` en UTF-8 con LF limpio."""
+def exportar_csv(df: pd.DataFrame, ruta_csv: Path, append: bool = False) -> None:
+    """
+    Guarda `data/processed/monotransits_candidatos.csv` en UTF-8 con LF limpio.
+    Con `append=True` acumula resultados entre tandas sin duplicar `(tic_id, sector)`.
+    """
     ruta_csv.parent.mkdir(parents=True, exist_ok=True)
-    df.to_csv(ruta_csv, index=False, encoding="utf-8", lineterminator="\n")
-    print(f"\nCSV exportado: {ruta_csv} ({len(df)} estrella(s)).", flush=True)
+    df_out = df.copy()
+    if append and ruta_csv.exists():
+        try:
+            df_prev = pd.read_csv(ruta_csv, dtype={"tic_id": str})
+            df_out["tic_id"] = df_out["tic_id"].astype(str)
+            df_out = pd.concat([df_prev, df_out], ignore_index=True)
+            df_out = df_out.drop_duplicates(subset=["tic_id", "sector"], keep="last")
+            for col in COLUMNAS_CSV:
+                if col not in df_out.columns:
+                    df_out[col] = ""
+            df_out = df_out[COLUMNAS_CSV].reset_index(drop=True)
+        except Exception as exc:  # noqa: BLE001 — evita perder la corrida nueva
+            print(f"[!] No se pudo leer CSV previo para --append ({exc}). Se sobrescribe.", flush=True)
+
+    df_out.to_csv(ruta_csv, index=False, encoding="utf-8", lineterminator="\n")
+    modo = "acumulado" if append else "exportado"
+    print(f"\nCSV {modo}: {ruta_csv} ({len(df_out)} estrella(s) en total).", flush=True)
+
+
+def registrar_progreso_campana(progress_path: Path, registro_lote: dict[str, Any]) -> dict[str, Any]:
+    """
+    Actualiza `data/processed/progreso_campana.json` para llevar el conteo exacto
+    hacia la meta de 10.000 estrellas sin duplicar tandas `(sector, offset, batch_size)`.
+    """
+    import json
+
+    lotes: list[dict[str, Any]] = []
+    if progress_path.exists():
+        try:
+            data = json.loads(progress_path.read_text(encoding="utf-8"))
+            if isinstance(data.get("lotes"), list):
+                lotes = data["lotes"]
+        except (json.JSONDecodeError, OSError):
+            lotes = []
+
+    clave_nueva = (
+        int(registro_lote["sector"]),
+        int(registro_lote["offset"]),
+        int(registro_lote["batch_size"]),
+    )
+    lotes = [
+        l for l in lotes
+        if (int(l.get("sector", -1)), int(l.get("offset", -1)), int(l.get("batch_size", -1)))
+        != clave_nueva
+    ]
+    lotes.append(registro_lote)
+    lotes.sort(key=lambda x: (int(x["sector"]), int(x["offset"])))
+
+    resumen = {
+        "total_escaneadas_ok": sum(int(l.get("escaneadas_ok", 0)) for l in lotes),
+        "total_descartadas_repetitivas": sum(int(l.get("descartadas_repetitivas", 0)) for l in lotes),
+        "total_descartadas_prof_iqr": sum(int(l.get("descartadas_prof_iqr", 0)) for l in lotes),
+        "total_descartadas_prof_profunda": sum(int(l.get("descartadas_prof_profunda", 0)) for l in lotes),
+        "total_sobrevivientes": sum(int(l.get("sobrevivientes", 0)) for l in lotes),
+        "cantidad_lotes": len(lotes),
+        "actualizado_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    }
+    payload = {"resumen": resumen, "lotes": lotes}
+    progress_path.parent.mkdir(parents=True, exist_ok=True)
+    progress_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+    return resumen
 
 
 def _extraer_fondo_cielo(lc: lk.LightCurve) -> tuple[np.ndarray, np.ndarray] | None:
@@ -516,6 +580,17 @@ def parsear_args() -> argparse.Namespace:
         default=None,
         help="Umbral mínimo de profundidad/IQR para descartar ruido y variables suaves (0 desactiva).",
     )
+    parser.add_argument(
+        "--max-prof",
+        type=float,
+        default=None,
+        help="Profundidad máxima relativa (ej. 0.03 = 3%%) para descartar binarias eclipsantes profundas (0 desactiva).",
+    )
+    parser.add_argument(
+        "--append",
+        action="store_true",
+        help="Acumula sobrevivientes en monotransits_candidatos.csv sin borrar corridas previas.",
+    )
     parser.add_argument("--top-n", type=int, default=None, help="Cantidad de anomalías a graficar y guardar en raw/.")
     parser.add_argument("--incluir-conocidos", action="store_true")
     parser.add_argument(
@@ -542,6 +617,7 @@ def main() -> None:
     tmag_min = args.tmag_min if args.tmag_min is not None else config["tmag_min"]
     tmag_max = args.tmag_max if args.tmag_max is not None else config["tmag_max"]
     min_prof_iqr = args.min_prof_iqr if args.min_prof_iqr is not None else config["min_prof_iqr"]
+    max_prof = args.max_prof if args.max_prof is not None else config["max_prof"]
     top_n_reports = args.top_n if args.top_n is not None else config["top_n_reports"]
     top_n_raw = args.top_n if args.top_n is not None else config["top_n_raw_save"]
     excluir_conocidos = False if args.incluir_conocidos else config["excluir_conocidos"]
@@ -551,6 +627,7 @@ def main() -> None:
     filas_features: list[dict[str, Any]] = []
     objetivos_por_tic: dict[str, dict[str, Any]] = {}
     urls_sector: dict[str, str] = {}
+    excluidas_nasa = 0
 
     if args.local_fits is not None:
         print(f"Modo local offline sobre: {args.local_fits}", flush=True)
@@ -581,12 +658,13 @@ def main() -> None:
             exclusiones=exclusiones,
             excluir_conocidos=excluir_conocidos,
         )
+        excluidas_nasa = int(info_sector["excluidas_toi_o_confirmados"])
         urls_sector = batch_fetcher.obtener_indice_urls_sector(sector=sector)
         objetivos_por_tic = {e["tic_id"]: e for e in estrellas}
         print(
             f"Sector {sector:02d} (offset={offset}, {tmag_min} <= Tmag <= {tmag_max}, "
-            f"min_prof_iqr={min_prof_iqr}) | "
-            f"{info_sector['excluidas_toi_o_confirmados']} excluidas por NASA | "
+            f"min_prof_iqr={min_prof_iqr}, max_prof={max_prof}) | "
+            f"{excluidas_nasa} excluidas por NASA | "
             f"{len(urls_sector)} URLs directas STScI | "
             f"procesando {len(estrellas)} estrellas en memoria...\n",
             flush=True,
@@ -606,15 +684,52 @@ def main() -> None:
         print("\n[!] No se obtuvieron curvas válidas para puntuar. Revisar conectividad con MAST.")
         return
 
+    escaneadas_ok = len(filas_features)
+    descartadas_rep = 0
+    descartadas_iqr = 0
+    descartadas_prof = 0
+    eb_profundas_tics: list[str] = []
+
+    def _guardar_avance(sobrevivientes_n: int, tics_sobrevivientes: list[str]) -> None:
+        if args.local_fits is not None:
+            return
+        resumen_camp = registrar_progreso_campana(
+            config["progress_path"],
+            {
+                "sector": sector,
+                "offset": offset,
+                "batch_size": batch_size,
+                "tmag_min": tmag_min,
+                "tmag_max": tmag_max,
+                "min_prof_iqr": min_prof_iqr,
+                "max_prof": max_prof,
+                "excluidas_nasa": excluidas_nasa,
+                "escaneadas_ok": escaneadas_ok,
+                "descartadas_repetitivas": descartadas_rep,
+                "descartadas_prof_iqr": descartadas_iqr,
+                "descartadas_prof_profunda": descartadas_prof,
+                "eb_profundas_tics": eb_profundas_tics,
+                "sobrevivientes": sobrevivientes_n,
+                "candidatos_tics": tics_sobrevivientes,
+                "commit_hash": obtener_commit_git(),
+                "fecha_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            },
+        )
+        print(
+            f"Progreso campaña: {resumen_camp['total_escaneadas_ok']} / 10000 estrellas "
+            f"({resumen_camp['cantidad_lotes']} lote(s) registrados).",
+            flush=True,
+        )
+
     if filtrar_repetitivos:
         filas_unicas, filas_repetitivas = filtrar_eventos_repetitivos(filas_features)
+        descartadas_rep = len(filas_repetitivas)
         if filas_repetitivas:
             print(
-                f"\nFiltro de repetitivos: {len(filas_repetitivas)} estrella(s) descartada(s) "
+                f"\nFiltro de repetitivos: {descartadas_rep} estrella(s) descartada(s) "
                 "por presentar >= 2 caídas profundas similares.",
                 flush=True,
             )
-            # Mostramos solo las primeras 10 para mantener legible el log en lotes grandes
             for rep in filas_repetitivas[:10]:
                 print(
                     f"  - TIC-{rep['tic_id']} (S{int(rep['sector']):02d}): "
@@ -622,11 +737,12 @@ def main() -> None:
                     f"sep_min={rep['separacion_min_eventos_dias']} d",
                     flush=True,
                 )
-            if len(filas_repetitivas) > 10:
-                print(f"  ... y {len(filas_repetitivas) - 10} más.", flush=True)
+            if descartadas_rep > 10:
+                print(f"  ... y {descartadas_rep - 10} más.", flush=True)
         filas_features = filas_unicas
         if not filas_features:
             print("\n[!] Todas las curvas analizadas fueron eventos repetitivos. Ningún monotránsito en este lote.")
+            _guardar_avance(0, [])
             return
 
     if min_prof_iqr > 0.0:
@@ -637,11 +753,34 @@ def main() -> None:
         descartadas_iqr = antes - len(filas_features)
         print(
             f"Filtro prof/IQR >= {min_prof_iqr}: {descartadas_iqr} estrella(s) descartada(s), "
-            f"{len(filas_features)} candidata(s) clara(s) restante(s).",
+            f"{len(filas_features)} candidata(s) restante(s).",
             flush=True,
         )
         if not filas_features:
             print("\n[!] Ninguna curva superó el umbral min_prof_iqr en este lote.")
+            _guardar_avance(0, [])
+            return
+
+    if max_prof > 0.0:
+        bajas = [f for f in filas_features if float(f.get("profundidad_relativa", 0.0)) <= max_prof]
+        profundas = [f for f in filas_features if float(f.get("profundidad_relativa", 0.0)) > max_prof]
+        descartadas_prof = len(profundas)
+        eb_profundas_tics = [
+            f"TIC-{p['tic_id']} ({float(p['profundidad_relativa']) * 100:.2f}%, t={p['t_evento_btjd']})"
+            for p in profundas
+        ]
+        if profundas:
+            print(
+                f"Filtro max_prof <= {max_prof * 100:.1f}%: {descartadas_prof} eclipse(s) profundo(s) "
+                "separado(s) como probables binarias:",
+                flush=True,
+            )
+            for desc in eb_profundas_tics[:10]:
+                print(f"  - {desc}", flush=True)
+        filas_features = bajas
+        if not filas_features:
+            print("\n[!] No quedaron caídas poco profundas (<= max_prof) en este lote.")
+            _guardar_avance(0, [])
             return
 
     df_rank = puntuar_anomalias(filas_features)
@@ -692,7 +831,7 @@ def main() -> None:
         except Exception as exc:  # noqa: BLE001 — un fallo gráfico no tira abajo el CSV
             print(f"  [ERROR Top {idx + 1}] TIC-{tic_id}: {exc}", flush=True)
 
-    exportar_csv(df_rank, config["csv_path"])
+    exportar_csv(df_rank, config["csv_path"], append=args.append)
 
     df_top_bitacora = df_rank.head(top_n_reports)
     sector_bitacora = int(df_rank.iloc[0]["sector"]) if args.local_fits else sector
@@ -704,6 +843,7 @@ def main() -> None:
         commit_hash=obtener_commit_git(),
     )
     print(f"Bitácora prellenada: {ruta_bitacora}", flush=True)
+    _guardar_avance(len(df_rank), df_rank["tic_id"].astype(str).tolist())
 
 
 if __name__ == "__main__":

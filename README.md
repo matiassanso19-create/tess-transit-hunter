@@ -68,12 +68,12 @@ cp .env.example .env            # Opcional: personalizar sector, lote, Tmag o To
 # 1) Vista previa de estrellas sin TOI del Sector 2 (sin consultar MAST)
 python src/batch_fetcher.py --sector 2 --batch-size 250 --tmag-min 6.0 --tmag-max 10.0 --dry-run
 
-# 2) Corrida completa (excluye TOIs/confirmados, repetitivos y prof/IQR < 4.0 por defecto)
-python src/anomaly_detector.py --sector 2 --batch-size 500 --offset 250 --tmag-min 6.0 --tmag-max 10.0 --min-prof-iqr 4.0 --top-n 20
+# 2) Corrida completa acumulativa hacia 10.000 estrellas (filtra repetitivos, prof/IQR < 4.0 y prof > 3%)
+python src/anomaly_detector.py --sector 2 --batch-size 500 --offset 750 --tmag-min 6.0 --tmag-max 10.0 --min-prof-iqr 4.0 --max-prof 0.03 --append --top-n 20
 
 # 3) Modo offline usando los .fits ya descargados en data/raw/
 python src/anomaly_detector.py --local-fits data/raw --top-n 20
-# (Agregar --incluir-repetitivos o --min-prof-iqr 0 para desactivar filtros)
+# (Usar --incluir-repetitivos, --min-prof-iqr 0 o --max-prof 0 para desactivar filtros)
 
 # 4) Pruebas automatizadas offline
 pytest -v
