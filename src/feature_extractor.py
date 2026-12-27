@@ -41,19 +41,56 @@ COLUMNAS_FEATURES_MODELO = [
 UMBRAL_HUECO_DIAS = 0.10
 # Margen alrededor del mínimo para avisar proximidad a un hueco/borde (~6 horas)
 MARGEN_HUECO_DIAS = 0.25
+# Recorte por defecto al inicio/fin del sector y junto a huecos grandes (6 horas)
+MARGEN_RECORTE_DIAS = 0.25
+
+
+def recortar_bordes_y_huecos(
+    tiempo: np.ndarray,
+    flujo: np.ndarray,
+    margen_dias: float = MARGEN_RECORTE_DIAS,
+) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Elimina `margen_dias` (~6 h por defecto) al inicio y al final de cada
+    segmento continuo (separado por huecos `dt > UMBRAL_HUECO_DIAS`).
+
+    Esto descarta las rampas térmicas/instrumentales típicas de encendido y de
+    reanudación tras las pausas de descarga de TESS (ej. `BTJD 1354.108` en S02).
+    """
+    if margen_dias <= 0.0 or tiempo.size < 10:
+        return tiempo, flujo
+
+    cortes = np.where(np.diff(tiempo) > UMBRAL_HUECO_DIAS)[0] + 1
+    segmentos = np.split(np.arange(tiempo.size), cortes)
+    conservar = np.zeros(tiempo.size, dtype=bool)
+
+    for seg in segmentos:
+        if seg.size == 0:
+            continue
+        t_ini = tiempo[seg[0]] + margen_dias
+        t_fin = tiempo[seg[-1]] - margen_dias
+        if t_fin <= t_ini:
+            continue
+        en_rango = (tiempo[seg] >= t_ini) & (tiempo[seg] <= t_fin)
+        conservar[seg[en_rango]] = True
+
+    return tiempo[conservar], flujo[conservar]
 
 
 def limpiar_y_normalizar(
     lc: lk.LightCurve,
     sigma_superior: float = 5.0,
+    recortar_bordes_dias: float = 0.0,
 ) -> tuple[np.ndarray, np.ndarray]:
     """
     Convierte una `LightCurve` en arreglos `(tiempo, flujo_normalizado)` limpios:
 
     1. Descarta valores `NaN` o infinitos en tiempo y flujo.
     2. Ordena cronológicamente para que las diferencias temporales sean positivas.
-    3. Normaliza dividiendo por la **mediana** (el nivel base quieto ≈ 1.0).
-    4. Recorta picos bruscos **solo hacia arriba** (rayos cósmicos / fulguraciones
+    3. (Opcional) Recorta `recortar_bordes_dias` al inicio/fin del sector y
+       junto a huecos de telemetría para evitar rampas térmicas instrumentales.
+    4. Normaliza dividiendo por la **mediana** (el nivel base quieto ≈ 1.0).
+    5. Recorta picos bruscos **solo hacia arriba** (rayos cósmicos / fulguraciones
        de un punto) usando sigma robusta basada en MAD (`1.4826 * MAD`),
        conservando intactas todas las caídas de brillo hacia abajo.
     """
@@ -70,6 +107,13 @@ def limpiar_y_normalizar(
     orden = np.argsort(tiempo)
     tiempo = tiempo[orden]
     flujo = flujo[orden]
+
+    if recortar_bordes_dias > 0.0:
+        tiempo, flujo = recortar_bordes_y_huecos(tiempo, flujo, margen_dias=recortar_bordes_dias)
+        if tiempo.size < 10:
+            raise ValueError(
+                f"Curva demasiado corta tras recortar bordes/huecos ({tiempo.size} puntos)."
+            )
 
     mediana = float(np.median(flujo))
     if mediana == 0.0:
@@ -340,13 +384,19 @@ def analizar_evento_principal(
     }
 
 
-def extraer_features(registro_curva: dict[str, Any]) -> dict[str, Any]:
+def extraer_features(
+    registro_curva: dict[str, Any],
+    recortar_bordes_dias: float = MARGEN_RECORTE_DIAS,
+) -> dict[str, Any]:
     """
     Punto de entrada principal del Módulo 2.
     Recibe un diccionario entregado por `batch_fetcher.iterar_lote_en_memoria`
     y devuelve una fila plana de métricas lista para `anomaly_detector.py`.
     """
-    tiempo, flujo_norm = limpiar_y_normalizar(registro_curva["lightcurve"])
+    tiempo, flujo_norm = limpiar_y_normalizar(
+        registro_curva["lightcurve"],
+        recortar_bordes_dias=recortar_bordes_dias,
+    )
     globales = calcular_estadisticas_globales(flujo_norm)
     evento = analizar_evento_principal(tiempo, flujo_norm)
     prof_sobre_iqr = (

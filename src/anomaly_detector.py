@@ -76,6 +76,7 @@ COLUMNAS_CSV = [
     "dur_bajada_horas",
     "dur_subida_horas",
     "cerca_de_hueco",
+    "posible_evento_simultaneo",
     "num_eventos_similares",
     "es_evento_repetitivo",
     "separacion_min_eventos_dias",
@@ -147,6 +148,35 @@ def filtrar_eventos_repetitivos(
     return unicos, repetitivos
 
 
+def marcar_epocas_simultaneas(
+    df: pd.DataFrame,
+    ventana_dias: float = 0.10,
+    min_estrellas: int = 3,
+) -> pd.DataFrame:
+    """
+    Marca `posible_evento_simultaneo = True` cuando `>= min_estrellas` estrellas
+    del lote comparten su `t_evento_btjd` dentro de `±ventana_dias` (~2.4 h).
+    Esto delata fallos instrumentales o descargas de momento angular comunes a
+    todo el campo de visión de TESS (ej. rampas simultáneas).
+    """
+    out = df.copy()
+    if len(out) < min_estrellas or "t_evento_btjd" not in out.columns:
+        out["posible_evento_simultaneo"] = False
+        return out
+
+    tiempos = pd.to_numeric(out["t_evento_btjd"], errors="coerce").to_numpy(dtype=float)
+    flags = np.zeros(len(out), dtype=bool)
+    for i, ti in enumerate(tiempos):
+        if not np.isfinite(ti):
+            continue
+        vecinas = int(np.sum(np.isfinite(tiempos) & (np.abs(tiempos - ti) <= ventana_dias)))
+        if vecinas >= min_estrellas:
+            flags[i] = True
+
+    out["posible_evento_simultaneo"] = flags
+    return out
+
+
 def puntuar_anomalias(
     filas_features: list[dict[str, Any]],
     contamination: str | float = "auto",
@@ -198,6 +228,7 @@ def puntuar_anomalias(
         # Mayor anomaly_score = más rara / aislada en el espacio de métricas
         df["anomaly_score"] = np.round(-modelo.decision_function(x_proc), 6)
 
+    df = marcar_epocas_simultaneas(df)
     df["fecha_proceso"] = fecha_proceso
     df["estado_verificacion"] = ESTADO_INICIAL
     df["grafico_reporte"] = ""
@@ -364,6 +395,11 @@ def generar_bitacora_markdown(
         estado = str(f["estado_verificacion"])
         grafico = str(f["grafico_reporte"]) or f"data/reports/TIC-{tic}_sector{sec:02d}.png"
         aviso_hueco = "Sí (revisar borde/gap)" if bool(f.get("cerca_de_hueco", False)) else "No"
+        aviso_sim = (
+            "Sí (posible sistemática instrumental común)"
+            if bool(f.get("posible_evento_simultaneo", False))
+            else "No"
+        )
         n_ev = f.get("num_eventos_similares", "")
         n_ev_txt = f"{int(n_ev)}" if pd.notna(n_ev) and str(n_ev) != "" else "—"
 
@@ -376,6 +412,7 @@ def generar_bitacora_markdown(
 - **Gráfico de referencia:** `{grafico}`
 - **Fecha exacta del mínimo (`t_evento_btjd`):** `{t_ev:.6f}`
 - **Cerca de hueco/borde (auto-check):** `{aviso_hueco}`
+- **Evento simultáneo con ≥ 3 estrellas (auto-check):** `{aviso_sim}`
 - **Eventos profundos similares en el sector:** `{n_ev_txt}`
 - **Métricas clave:**
   - Profundidad relativa: `{prof_pct:.3f}%`

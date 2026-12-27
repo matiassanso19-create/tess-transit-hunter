@@ -131,3 +131,15 @@ def test_filtrar_eventos_repetitivos_excluye_jupiteres_calientes() -> None:
     assert [x["tic_id"] for x in unicos] == ["8001"]
     assert [x["tic_id"] for x in repetitivos] == ["8002"]
 
+
+def test_marcar_epocas_simultaneas_detecta_sistematica() -> None:
+    df = pd.DataFrame(
+        {
+            "tic_id": ["1", "2", "3", "4"],
+            "t_evento_btjd": [1354.11, 1354.12, 1354.10, 1365.50],
+        }
+    )
+    res = anomaly_detector.marcar_epocas_simultaneas(df)
+    assert res["posible_evento_simultaneo"].tolist() == [True, True, True, False]
+
+

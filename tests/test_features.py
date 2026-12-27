@@ -144,11 +144,30 @@ def test_evento_pegado_a_hueco_marca_flag_y_asimetria_nan() -> None:
 
     lc = lk.LightCurve(time=tiempo, flux=flujo)
     feats = feature_extractor.extraer_features(
-        {"tic_id": "999004", "sector": 2, "tmag": 8.0, "es_toi_conocido": False, "lightcurve": lc}
+        {"tic_id": "999004", "sector": 2, "tmag": 8.0, "es_toi_conocido": False, "lightcurve": lc},
+        recortar_bordes_dias=0.0,
     )
 
     assert feats["cerca_de_hueco"] is True
     assert math.isnan(feats["indice_asimetria_bajada_subida"])
+
+
+def test_recortar_bordes_elimina_rampa_inicio() -> None:
+    tiempo, flujo = _curva_base(duracion_dias=10.0)
+    # Rampa profunda falsa en los primeros 90 min (similar a BTJD 1354.108 en S02)
+    flujo[tiempo < 0.06] -= 0.03
+    # Monotránsito real más leve en el medio del sector
+    flujo[np.abs(tiempo - 5.0) <= 0.12] -= 0.012
+
+    lc = lk.LightCurve(time=tiempo, flux=flujo)
+    feats = feature_extractor.extraer_features(
+        {"tic_id": "999005", "sector": 2, "tmag": 8.5, "es_toi_conocido": False, "lightcurve": lc}
+    )
+
+    # Con el recorte de 6 h por defecto debe ignorar la rampa de t=0 y detectar t=5.0
+    assert abs(feats["t_evento_btjd"] - 5.0) < 0.05
+    assert feats["num_eventos_similares"] == 1
+    assert feats["es_evento_repetitivo"] is False
 
 
 def test_contar_eventos_similares_distingue_unico_de_repetitivo() -> None:
