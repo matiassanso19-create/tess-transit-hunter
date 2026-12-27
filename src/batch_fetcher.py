@@ -83,6 +83,7 @@ def cargar_configuracion() -> dict[str, Any]:
         "cache_path": cache_path,
         "sector": int(os.getenv("TESS_SECTOR", "2")),
         "batch_size": int(os.getenv("BATCH_SIZE", "250")),
+        "tmag_min": float(os.getenv("TMAG_MIN", "6.0")),
         "tmag_max": float(os.getenv("TMAG_MAX", "10.0")),
         "excluir_conocidos": os.getenv("EXCLUIR_CONOCIDOS", "true").strip().lower()
         in {"1", "true", "si", "sí", "yes"},
@@ -198,19 +199,22 @@ def filtrar_estrellas_sector_df(
     batch_size: int,
     tmag_max: float,
     exclusiones: set[str],
+    tmag_min: float = 0.0,
     excluir_conocidos: bool = True,
     fuente_lista: str = "",
 ) -> tuple[list[dict[str, Any]], dict[str, int]]:
     """
-    Filtra un DataFrame de estrellas de un sector de TESS por magnitud `Tmag`
-    y por exclusión de `TOIs`/planetas confirmados. Función pura y testeable
-    sin acceso a red.
+    Filtra un DataFrame de estrellas de un sector de TESS por rango de
+    magnitud (`tmag_min <= Tmag <= tmag_max`) y por exclusión de `TOIs`/planetas
+    confirmados. Función pura y testeable sin acceso a red.
     """
     df = df_sector.copy()
     df["tic_id_limpio"] = df["TICID"].map(normalizar_tic_id)
     df["Tmag"] = pd.to_numeric(df["Tmag"], errors="coerce")
     df = df[(df["tic_id_limpio"] != "") & df["Tmag"].notna()]
-    df = df[df["Tmag"] <= tmag_max].drop_duplicates(subset=["tic_id_limpio"])
+    df = df[(df["Tmag"] >= tmag_min) & (df["Tmag"] <= tmag_max)].drop_duplicates(
+        subset=["tic_id_limpio"]
+    )
     df = df.sort_values("Tmag", ascending=True)  # estrellas más brillantes primero
 
     total_tras_tmag = int(len(df))
@@ -248,6 +252,7 @@ def obtener_lista_estrellas_sector(
     batch_size: int,
     tmag_max: float,
     exclusiones: set[str],
+    tmag_min: float = 0.0,
     excluir_conocidos: bool = True,
     timeout: int = 30,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
@@ -266,6 +271,7 @@ def obtener_lista_estrellas_sector(
         batch_size=batch_size,
         tmag_max=tmag_max,
         exclusiones=exclusiones,
+        tmag_min=tmag_min,
         excluir_conocidos=excluir_conocidos,
         fuente_lista=url_csv,
     )
@@ -374,6 +380,7 @@ def parsear_args() -> argparse.Namespace:
     )
     parser.add_argument("--sector", type=int, default=None, help="Sector de TESS (ej. 2).")
     parser.add_argument("--batch-size", type=int, default=None, help="Cantidad máxima de estrellas del lote.")
+    parser.add_argument("--tmag-min", type=float, default=None, help="Magnitud TESS mínima (evita estrellas saturadas).")
     parser.add_argument("--tmag-max", type=float, default=None, help="Magnitud TESS máxima (brillo mínimo).")
     parser.add_argument(
         "--incluir-conocidos",
@@ -399,12 +406,13 @@ def main() -> None:
 
     sector = args.sector if args.sector is not None else config["sector"]
     batch_size = args.batch_size if args.batch_size is not None else config["batch_size"]
+    tmag_min = args.tmag_min if args.tmag_min is not None else config["tmag_min"]
     tmag_max = args.tmag_max if args.tmag_max is not None else config["tmag_max"]
     excluir_conocidos = False if args.incluir_conocidos else config["excluir_conocidos"]
 
     print("=== tess-transit-hunter | Etapa 1: batch_fetcher.py ===", flush=True)
     print(f"Sector TESS       : {sector}", flush=True)
-    print(f"Lote / Tmag max   : {batch_size} estrellas / Tmag <= {tmag_max}", flush=True)
+    print(f"Lote / Tmag       : {batch_size} estrellas / {tmag_min} <= Tmag <= {tmag_max}", flush=True)
     print(f"Excluir conocidos : {excluir_conocidos}", flush=True)
 
     exclusiones, info_nasa = cargar_o_actualizar_exclusiones_nasa(
@@ -421,13 +429,14 @@ def main() -> None:
     estrellas, info_sector = obtener_lista_estrellas_sector(
         sector=sector,
         batch_size=batch_size,
+        tmag_min=tmag_min,
         tmag_max=tmag_max,
         exclusiones=exclusiones,
         excluir_conocidos=excluir_conocidos,
     )
     print(f"Lista MIT/NASA    : {info_sector['url_lista_sector']}", flush=True)
     print(
-        f"Filtrado sector   : {info_sector['total_candidatas_tmag']} con Tmag <= {tmag_max} | "
+        f"Filtrado sector   : {info_sector['total_candidatas_tmag']} con {tmag_min} <= Tmag <= {tmag_max} | "
         f"{info_sector['excluidas_toi_o_confirmados']} excluidas por catálogo NASA | "
         f"{info_sector['seleccionadas_en_lote']} seleccionadas en lote\n",
         flush=True,

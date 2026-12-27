@@ -34,22 +34,23 @@ def test_normalizar_tic_id_y_filtro_toi() -> None:
 
     df = pd.DataFrame(
         {
-            "TICID": [101, 102, 103, 104],
-            "Tmag": [8.5, 7.2, 12.1, 9.0],
-            "RA": [10.0, 11.0, 12.0, 13.0],
-            "Dec": [-20.0, -21.0, -22.0, -23.0],
+            "TICID": [100, 101, 102, 103, 104],
+            "Tmag": [2.1, 8.5, 7.2, 12.1, 9.0],
+            "RA": [9.0, 10.0, 11.0, 12.0, 13.0],
+            "Dec": [-19.0, -20.0, -21.0, -22.0, -23.0],
         }
     )
     estrellas, resumen = batch_fetcher.filtrar_estrellas_sector_df(
         df_sector=df,
         sector=2,
         batch_size=10,
+        tmag_min=6.0,
         tmag_max=10.0,
         exclusiones={"102"},
         excluir_conocidos=True,
     )
     ids = [e["tic_id"] for e in estrellas]
-    assert ids == ["101", "104"]  # 102 excluida por TOI, 103 excluida por Tmag
+    assert ids == ["101", "104"]  # 100 saturada (<6), 102 TOI, 103 débil (>10)
     assert resumen["excluidas_toi_o_confirmados"] == 1
     assert all(e["es_toi_conocido"] is False for e in estrellas)
 

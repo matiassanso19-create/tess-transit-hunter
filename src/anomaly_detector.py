@@ -103,6 +103,7 @@ def cargar_configuracion() -> dict[str, Any]:
         "cache_path": cache_path,
         "sector": int(os.getenv("TESS_SECTOR", "2")),
         "batch_size": int(os.getenv("BATCH_SIZE", "250")),
+        "tmag_min": float(os.getenv("TMAG_MIN", "6.0")),
         "tmag_max": float(os.getenv("TMAG_MAX", "10.0")),
         "excluir_conocidos": os.getenv("EXCLUIR_CONOCIDOS", "true").strip().lower()
         in {"1", "true", "si", "sí", "yes"},
@@ -445,6 +446,7 @@ def parsear_args() -> argparse.Namespace:
     )
     parser.add_argument("--sector", type=int, default=None)
     parser.add_argument("--batch-size", type=int, default=None)
+    parser.add_argument("--tmag-min", type=float, default=None)
     parser.add_argument("--tmag-max", type=float, default=None)
     parser.add_argument("--top-n", type=int, default=None, help="Cantidad de anomalías a graficar y guardar en raw/.")
     parser.add_argument("--incluir-conocidos", action="store_true")
@@ -463,6 +465,7 @@ def main() -> None:
 
     sector = args.sector if args.sector is not None else config["sector"]
     batch_size = args.batch_size if args.batch_size is not None else config["batch_size"]
+    tmag_min = args.tmag_min if args.tmag_min is not None else config["tmag_min"]
     tmag_max = args.tmag_max if args.tmag_max is not None else config["tmag_max"]
     top_n_reports = args.top_n if args.top_n is not None else config["top_n_reports"]
     top_n_raw = args.top_n if args.top_n is not None else config["top_n_raw_save"]
@@ -495,13 +498,15 @@ def main() -> None:
         estrellas, info_sector = batch_fetcher.obtener_lista_estrellas_sector(
             sector=sector,
             batch_size=batch_size,
+            tmag_min=tmag_min,
             tmag_max=tmag_max,
             exclusiones=exclusiones,
             excluir_conocidos=excluir_conocidos,
         )
         objetivos_por_tic = {e["tic_id"]: e for e in estrellas}
         print(
-            f"Sector {sector:02d} | {info_sector['excluidas_toi_o_confirmados']} excluidas por NASA | "
+            f"Sector {sector:02d} ({tmag_min} <= Tmag <= {tmag_max}) | "
+            f"{info_sector['excluidas_toi_o_confirmados']} excluidas por NASA | "
             f"procesando {len(estrellas)} estrellas en memoria...\n",
             flush=True,
         )

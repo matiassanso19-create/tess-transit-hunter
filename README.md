@@ -66,10 +66,10 @@ cp .env.example .env            # Opcional: personalizar sector, lote, Tmag o To
 
 ```bash
 # 1) Vista previa de estrellas sin TOI del Sector 2 (sin consultar MAST)
-python src/batch_fetcher.py --sector 2 --batch-size 250 --tmag-max 10.0 --dry-run
+python src/batch_fetcher.py --sector 2 --batch-size 250 --tmag-min 6.0 --tmag-max 10.0 --dry-run
 
 # 2) Corrida completa del pipeline (descarga en memoria + features + Isolation Forest + Top 20)
-python src/anomaly_detector.py --sector 2 --batch-size 250 --tmag-max 10.0 --top-n 20
+python src/anomaly_detector.py --sector 2 --batch-size 250 --tmag-min 6.0 --tmag-max 10.0 --top-n 20
 
 # 3) Modo offline usando los .fits ya descargados en data/raw/
 python src/anomaly_detector.py --local-fits data/raw --top-n 20
