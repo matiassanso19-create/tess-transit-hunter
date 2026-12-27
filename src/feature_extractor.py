@@ -204,9 +204,10 @@ def contar_eventos_similares(
             "separacion_min_eventos_dias": float("nan"),
         }
 
-    mad_suave = float(np.median(np.abs(flujo_suave - linea_base)))
-    sigma_suave = 1.4826 * mad_suave
-    caida_minima = max(fraccion_profundidad * profundidad, sigma_minimo * sigma_suave)
+    # Usamos directamente una fracción de la profundidad del mínimo principal
+    # (sin inflarla con sigma_suave), porque en binarias de contacto o estrellas
+    # pulsantes la oscilación continua agranda sigma y ocultaba todas las repeticiones.
+    caida_minima = fraccion_profundidad * profundidad
     umbral = linea_base - caida_minima
 
     indices = np.where(flujo_suave < umbral)[0]
@@ -348,6 +349,11 @@ def extraer_features(registro_curva: dict[str, Any]) -> dict[str, Any]:
     tiempo, flujo_norm = limpiar_y_normalizar(registro_curva["lightcurve"])
     globales = calcular_estadisticas_globales(flujo_norm)
     evento = analizar_evento_principal(tiempo, flujo_norm)
+    prof_sobre_iqr = (
+        round(float(evento["profundidad_relativa"]) / float(globales["iqr"]), 3)
+        if globales["iqr"] > 0
+        else 0.0
+    )
 
     return {
         "tic_id": str(registro_curva["tic_id"]),
@@ -357,6 +363,7 @@ def extraer_features(registro_curva: dict[str, Any]) -> dict[str, Any]:
         "fuente": registro_curva.get("fuente", "NASA/MAST TESS SPOC PDCSAP_FLUX"),
         "url_fuente": registro_curva.get("url_fuente", ""),
         "num_puntos": int(tiempo.size),
+        "profundidad_sobre_iqr": prof_sobre_iqr,
         **globales,
         **evento,
     }

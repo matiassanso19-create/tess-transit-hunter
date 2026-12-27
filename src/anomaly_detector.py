@@ -72,6 +72,7 @@ COLUMNAS_CSV = [
     "tmag",
     "std",
     "iqr",
+    "profundidad_sobre_iqr",
     "dur_bajada_horas",
     "dur_subida_horas",
     "cerca_de_hueco",
@@ -501,6 +502,7 @@ def main() -> None:
     print("=== tess-transit-hunter | Etapa 3: anomaly_detector.py ===", flush=True)
     filas_features: list[dict[str, Any]] = []
     objetivos_por_tic: dict[str, dict[str, Any]] = {}
+    urls_sector: dict[str, str] = {}
 
     if args.local_fits is not None:
         print(f"Modo local offline sobre: {args.local_fits}", flush=True)
@@ -530,14 +532,20 @@ def main() -> None:
             exclusiones=exclusiones,
             excluir_conocidos=excluir_conocidos,
         )
+        urls_sector = batch_fetcher.obtener_indice_urls_sector(sector=sector)
         objetivos_por_tic = {e["tic_id"]: e for e in estrellas}
         print(
             f"Sector {sector:02d} ({tmag_min} <= Tmag <= {tmag_max}) | "
             f"{info_sector['excluidas_toi_o_confirmados']} excluidas por NASA | "
+            f"{len(urls_sector)} URLs directas STScI | "
             f"procesando {len(estrellas)} estrellas en memoria...\n",
             flush=True,
         )
-        for item in batch_fetcher.iterar_lote_en_memoria(estrellas, timeout_seg=config["mast_timeout"]):
+        for item in batch_fetcher.iterar_lote_en_memoria(
+            estrellas,
+            timeout_seg=config["mast_timeout"],
+            urls_sector=urls_sector,
+        ):
             try:
                 feats = feature_extractor.extraer_features(item)
                 filas_features.append(feats)
@@ -592,13 +600,19 @@ def main() -> None:
                     {"tic_id": tic_id, "sector": sec, "es_toi_conocido": bool(fila["es_toi_conocido"])},
                 )
                 item_top = batch_fetcher.descargar_curva_pdcsap_en_memoria(
-                    objetivo, timeout_seg=config["mast_timeout"]
+                    objetivo,
+                    timeout_seg=config["mast_timeout"],
+                    urls_sector=urls_sector,
                 )
                 if item_top is None:
                     continue
 
             if idx < top_n_raw and not ruta_local_origen:
-                ruta_fits = batch_fetcher.guardar_curva_fits(item_top, config["raw_dir"])
+                ruta_fits = batch_fetcher.guardar_curva_fits(
+                    item_top,
+                    config["raw_dir"],
+                    timeout_seg=config["mast_timeout"],
+                )
                 df_rank.at[idx, "archivo_raw_local"] = str(ruta_fits.as_posix())
             elif ruta_local_origen:
                 df_rank.at[idx, "archivo_raw_local"] = ruta_local_origen

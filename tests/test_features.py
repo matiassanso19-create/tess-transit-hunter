@@ -174,3 +174,14 @@ def test_contar_eventos_similares_distingue_unico_de_repetitivo() -> None:
     assert feats_rep["es_evento_repetitivo"] is True
     assert abs(feats_rep["separacion_min_eventos_dias"] - 1.0) < 0.05
 
+
+def test_parsear_indice_curl_sector() -> None:
+    muestra = """#!/bin/sh
+curl -C - -L -o tess2018234235059-s0002-0000000100100827-0121-s_lc.fits https://mast.stsci.edu/api/v0.1/Download/file/?uri=mast:TESS/product/tess2018234235059-s0002-0000000100100827-0121-s_lc.fits
+curl -C - -L -o tess2018234235059-s0002-0000000055499945-0121-s_lc.fits https://mast.stsci.edu/api/v0.1/Download/file/?uri=mast:TESS/product/tess2018234235059-s0002-0000000055499945-0121-s_lc.fits
+"""
+    indice = batch_fetcher.parsear_indice_curl_sector(muestra)
+    assert set(indice.keys()) == {"100100827", "55499945"}
+    assert indice["100100827"].startswith("https://mast.stsci.edu/api/v0.1/Download/file/")
+
+

@@ -25,6 +25,7 @@ import io
 import json
 import os
 import re
+import tempfile
 from collections.abc import Iterator
 from datetime import datetime, timezone
 from pathlib import Path
@@ -40,6 +41,7 @@ from dotenv import load_dotenv
 
 NASA_TAP_URL = "https://exoplanetarchive.ipac.caltech.edu/TAP/sync"
 MIT_TARGET_LISTS_INDEX = "https://tess.mit.edu/public/target_lists/target_lists.html"
+STSCI_CURL_BASE = "https://archive.stsci.edu/missions/tess/download_scripts/sector"
 MAST_DOWNLOAD_BASE = "https://mast.stsci.edu/api/v0.1/Download/file?uri="
 
 
@@ -292,22 +294,89 @@ def extraer_url_mast(fila_busqueda: lk.SearchResult) -> tuple[str, str]:
     return obs_id, f"https://mast.stsci.edu/portal/Mashup/Clients/Mast/Portal.html (obs_id={obs_id})"
 
 
+def parsear_indice_curl_sector(texto_script: str) -> dict[str, str]:
+    """
+    Extrae un diccionario `{tic_id: url_descarga_fits}` desde el script oficial
+    de descarga masiva de STScI (`tesscurl_sector_{sector}_lc.sh`).
+
+    Ventaja: evita llamar a la API de búsqueda `Mast.Caom.Filtered` estrella por
+    estrella (que suele demorar o dar timeout) y mantiene `sap_bkg` intacto.
+    """
+    patron = re.compile(
+        r"-s\d{4}-0*(\d+)-\d+-[^-]+_lc\.fits\s+(https://\S+_lc\.fits)",
+        re.IGNORECASE,
+    )
+    indice: dict[str, str] = {}
+    for linea in texto_script.splitlines():
+        coincidencia = patron.search(linea)
+        if coincidencia:
+            tic_id, url = coincidencia.group(1), coincidencia.group(2)
+            indice.setdefault(tic_id, url)
+    return indice
+
+
+def obtener_indice_urls_sector(sector: int, timeout: int = 30) -> dict[str, str]:
+    """
+    Descarga el índice oficial de URLs `.fits` de curvas de 2 min de un sector
+    de TESS (~3 MB, ~1–2 s). Si falla, devuelve `{}` para usar el respaldo por
+    `lightkurve.search_lightcurve`.
+    """
+    url_script = f"{STSCI_CURL_BASE}/tesscurl_sector_{sector}_lc.sh"
+    try:
+        resp = requests.get(url_script, timeout=timeout)
+        resp.raise_for_status()
+        return parsear_indice_curl_sector(resp.text)
+    except requests.RequestException:
+        return {}
+
+
+def _leer_fits_bytes_en_memoria(contenido: bytes, flux_column: str = "pdcsap_flux") -> lk.LightCurve:
+    """
+    Lee bytes de un FITS TESS usando un archivo temporal auto-eliminado.
+    (Necesario porque `lightkurve` 2.6 espera un path string al abrir TESS.)
+    """
+    with tempfile.TemporaryDirectory() as tmpdir:
+        ruta_tmp = Path(tmpdir) / "tess_stream_lc.fits"
+        ruta_tmp.write_bytes(contenido)
+        return lk.read(str(ruta_tmp), flux_column=flux_column)
+
+
 def descargar_curva_pdcsap_en_memoria(
     objetivo: dict[str, Any],
     timeout_seg: int = 45,
+    urls_sector: dict[str, str] | None = None,
 ) -> dict[str, Any] | None:
     """
     Descarga en memoria la curva de luz corregida `PDCSAP_FLUX` (pipeline SPOC,
     cadencia de 2 min) para una estrella y sector específicos.
 
-    No guarda ningún `.fits` en `data/raw/`. Solo devuelve el objeto en memoria
-    con metadatos de trazabilidad para que `feature_extractor.py` lo procese y
-    `anomaly_detector.py` decida si merece guardarse en disco (Top N).
+    - **Ruta rápida (recomendada):** si `urls_sector` contiene la URL directa
+      oficial de STScI, baja el FITS por HTTP (~0.7 s) sin consultar la API de
+      búsqueda `Mast.Caom.Filtered`.
+    - **Respaldo automático:** si no está en el índice, usa
+      `lightkurve.search_lightcurve`.
     """
-    configurar_timeout_mast(timeout_seg)
     tic_id = str(objetivo["tic_id"])
     sector = int(objetivo["sector"])
+    url_directa = urls_sector.get(tic_id) if urls_sector else None
 
+    if url_directa:
+        resp = requests.get(url_directa, timeout=timeout_seg)
+        resp.raise_for_status()
+        lc_raw = _leer_fits_bytes_en_memoria(resp.content, flux_column="pdcsap_flux")
+        mast_uri = url_directa.split("uri=", 1)[-1] if "uri=" in url_directa else url_directa
+        return {
+            "tic_id": tic_id,
+            "sector": int(lc_raw.meta.get("SECTOR", sector)),
+            "tmag": objetivo.get("tmag"),
+            "es_toi_conocido": bool(objetivo.get("es_toi_conocido", False)),
+            "fuente": "NASA/STScI TESS SPOC PDCSAP_FLUX (descarga directa)",
+            "mast_uri": mast_uri,
+            "url_fuente": url_directa,
+            "lightcurve": lc_raw,
+        }
+
+    configurar_timeout_mast(timeout_seg)
     resultados = lk.search_lightcurve(
         f"TIC {tic_id}",
         mission="TESS",
@@ -336,16 +405,28 @@ def descargar_curva_pdcsap_en_memoria(
     }
 
 
-def guardar_curva_fits(registro_curva: dict[str, Any], carpeta_raw: Path) -> Path:
+def guardar_curva_fits(
+    registro_curva: dict[str, Any],
+    carpeta_raw: Path,
+    timeout_seg: int = 45,
+) -> Path:
     """
-    Guarda en `data/raw/` el `.fits` de una estrella.
-    Pensado para llamarse ÚNICAMENTE sobre el Top N detectado por
-    `anomaly_detector.py` para optimizar disco y mantener Git liviano.
+    Guarda en `data/raw/` el `.fits` de una estrella (solo Top N).
+    Si existe URL directa oficial de MAST/STScI, descarga el FITS original
+    completo para preservar columnas extra de auditoría como `sap_bkg`.
     """
     carpeta_raw.mkdir(parents=True, exist_ok=True)
     tic_id = registro_curva["tic_id"]
     sector = int(registro_curva["sector"])
     ruta = carpeta_raw / f"TIC_{tic_id}_sector_{sector:02d}.fits"
+
+    url = str(registro_curva.get("url_fuente", ""))
+    if url.startswith("https://mast.stsci.edu/api/v0.1/Download/file"):
+        resp = requests.get(url, timeout=timeout_seg)
+        resp.raise_for_status()
+        ruta.write_bytes(resp.content)
+        return ruta
+
     registro_curva["lightcurve"].to_fits(path=str(ruta), overwrite=True)
     return ruta
 
@@ -353,6 +434,7 @@ def guardar_curva_fits(registro_curva: dict[str, Any], carpeta_raw: Path) -> Pat
 def iterar_lote_en_memoria(
     estrellas: list[dict[str, Any]],
     timeout_seg: int = 45,
+    urls_sector: dict[str, str] | None = None,
 ) -> Iterator[dict[str, Any]]:
     """
     Generador que descarga y entrega UNA curva de luz a la vez (`yield`) para
@@ -364,7 +446,11 @@ def iterar_lote_en_memoria(
         sector = objetivo["sector"]
         print(f"  [{idx}/{total}] TIC {tic} (S{sector:02d}, Tmag={objetivo['tmag']})...", flush=True)
         try:
-            item = descargar_curva_pdcsap_en_memoria(objetivo, timeout_seg=timeout_seg)
+            item = descargar_curva_pdcsap_en_memoria(
+                objetivo,
+                timeout_seg=timeout_seg,
+                urls_sector=urls_sector,
+            )
             if item is None:
                 print(f"    [!] Sin producto SPOC/120s disponible.", flush=True)
                 continue
@@ -448,8 +534,15 @@ def main() -> None:
             print(f"  - TIC {e['tic_id']:>10} | Tmag={e['tmag']:.2f} | es_toi_conocido={e['es_toi_conocido']}")
         return
 
+    urls_sector = batch_urls = obtener_indice_urls_sector(sector=sector)
+    print(f"Índice STScI      : {len(batch_urls)} URLs directas de curvas 2-min cargadas", flush=True)
+
     ok = 0
-    for _item in iterar_lote_en_memoria(estrellas, timeout_seg=config["mast_timeout"]):
+    for _item in iterar_lote_en_memoria(
+        estrellas,
+        timeout_seg=config["mast_timeout"],
+        urls_sector=urls_sector,
+    ):
         ok += 1
 
     print(f"\n=== Resumen batch_fetcher ===")
