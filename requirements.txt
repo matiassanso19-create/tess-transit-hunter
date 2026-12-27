@@ -1,16 +1,15 @@
-# Etapa 1 — Descarga y trazabilidad (src/fetcher.py)
+# Pipeline de eventos raros (monotransits y caídas asimétricas en TESS)
 lightkurve>=2.4
-python-dotenv>=1.0
-
-# Etapa 2 — Limpieza, detección y exportación auditable (src/detector.py)
+astroquery>=0.4.7
+astropy>=6.0
 numpy>=1.26
 pandas>=2.2
-astropy>=6.0
-requests>=2.31
-
-# Etapa 3 — Visualización e inspección humana (src/app.py)
+scipy>=1.11
+scikit-learn>=1.4
 matplotlib>=3.8
-streamlit>=1.35
-
-# Pruebas automatizadas
+requests>=2.31
+python-dotenv>=1.0
 pytest>=8.0
+
+# Opcional — solo si querés ejecutar la interfaz heredada en legacy/app.py
+# streamlit>=1.35

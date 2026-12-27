@@ -9,12 +9,17 @@ venv/
 env/
 ENV/
 
-# Datos crudos pesados descargados de la NASA/TESS
+# Datos crudos pesados (solo se guardan .fits del Top N en local)
 # Se conserva únicamente .gitkeep para mantener la carpeta en Git
 data/raw/*
 !data/raw/.gitkeep
 
-# Cachés de Python y herramientas de análisis
+# Gráficos de inspección generados para el Top 20
+# Se conserva únicamente .gitkeep para mantener la carpeta en Git
+data/reports/*
+!data/reports/.gitkeep
+
+# Cachés de Python y pruebas
 __pycache__/
 *.py[cod]
 *$py.class
