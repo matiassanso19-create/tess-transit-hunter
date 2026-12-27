@@ -225,8 +225,7 @@ def contar_eventos_similares(
     linea_base: float,
     profundidad: float,
     duracion_horas: float,
-    fraccion_profundidad: float = 0.50,
-    sigma_minimo: float = 5.0,
+    fraccion_profundidad: float = 0.35,
 ) -> dict[str, Any]:
     """
     Cuenta cuántas caídas profundas **distintas** comparables al mínimo
@@ -248,9 +247,9 @@ def contar_eventos_similares(
             "separacion_min_eventos_dias": float("nan"),
         }
 
-    # Usamos directamente una fracción de la profundidad del mínimo principal
-    # (sin inflarla con sigma_suave), porque en binarias de contacto o estrellas
-    # pulsantes la oscilación continua agranda sigma y ocultaba todas las repeticiones.
+    # Usamos directamente el 35% de la profundidad del mínimo principal (sin inflarla
+    # con sigma_suave), así atrapamos tanto Júpiteres calientes y binarias de contacto
+    # como eclipses secundarios desiguales (ej. TIC-102069549: 41.5% primario + 20% secundario).
     caida_minima = fraccion_profundidad * profundidad
     umbral = linea_base - caida_minima
 

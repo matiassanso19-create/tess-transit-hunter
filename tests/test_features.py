@@ -206,6 +206,17 @@ def test_contar_eventos_similares_distingue_unico_de_repetitivo() -> None:
     assert feats_rep["es_evento_repetitivo"] is True
     assert abs(feats_rep["separacion_min_eventos_dias"] - 1.0) < 0.05
 
+    # Binaria eclipsante con eclipse secundario desigual (40% primario + 18% secundario)
+    t_eb, f_eb = _curva_base(duracion_dias=18.0)
+    f_eb[np.abs(t_eb - 5.0) <= 0.15] -= 0.40
+    f_eb[np.abs(t_eb - 14.0) <= 0.15] -= 0.18
+    feats_eb = feature_extractor.extraer_features(
+        {"tic_id": "999012", "sector": 2, "tmag": 8.0, "es_toi_conocido": False, "lightcurve": lk.LightCurve(time=t_eb, flux=f_eb)}
+    )
+    assert feats_eb["num_eventos_similares"] == 2
+    assert feats_eb["es_evento_repetitivo"] is True
+    assert abs(feats_eb["separacion_min_eventos_dias"] - 9.0) < 0.1
+
 
 def test_parsear_indice_curl_sector() -> None:
     muestra = """#!/bin/sh
