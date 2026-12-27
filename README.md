@@ -30,10 +30,12 @@ tess-transit-hunter/
 │   └── processed/
 │       ├── .gitkeep
 │       └── candidatos.csv
-└── src/
-    ├── fetcher.py
-    ├── detector.py
-    └── app.py
+├── src/
+│   ├── fetcher.py
+│   ├── detector.py
+│   └── app.py
+└── tests/
+    └── test_pipeline.py
 ```
 
 Los archivos pesados descargados en `data/raw/` (`.fits` y el manifiesto local) están ignorados por Git para mantener el repositorio liviano y reproducible.
@@ -65,7 +67,7 @@ Al finalizar, vas a encontrar en `data/raw/`:
 python src/detector.py
 ```
 
-Lee las curvas locales registradas en `data/raw/manifiesto_descargas.json`, aplica limpieza básica (`remove_nans`, `normalize`, `remove_outliers`, `flatten`), ejecuta el periodograma *Box Least Squares* (BLS) y genera `data/processed/candidatos.csv` con todas las señales y su trazabilidad, siempre inicializadas en `estado_verificacion = pendiente_revision_humana`.
+Lee las curvas locales registradas en `data/raw/manifiesto_descargas.json`, aplica limpieza básica (`remove_nans`, `normalize`, `remove_outliers`, `flatten`), ejecuta el periodograma *Box Least Squares* (BLS), consulta en **modo solo lectura** el [NASA Exoplanet Archive](https://exoplanetarchive.ipac.caltech.edu/) (`pscomppars`) como referencia informativa y genera `data/processed/candidatos.csv` con toda la trazabilidad. `estado_verificacion` se inicializa **siempre** en `pendiente_revision_humana`.
 
 ## Uso — Etapa 3 (`app.py`)
 
@@ -76,4 +78,12 @@ streamlit run src/app.py
 Abre una interfaz web local que reutiliza la misma limpieza de `detector.py` para mostrar:
 - La curva de luz limpia completa con los tránsitos predichos marcados.
 - El tránsito plegado en fase con mediana por intervalo (*binned*) para distinguir forma en U, forma en V o ruido.
-- Metadatos de origen, enlace directo a consulta TAP del NASA Exoplanet Archive y formulario para actualizar `estado_verificacion` y `notas_auditoria` en `data/processed/candidatos.csv`.
+- Metadatos de origen, resultado del cruce de solo lectura contra el NASA Exoplanet Archive, enlace directo TAP JSON y formulario para actualizar `estado_verificacion` y `notas_auditoria` en `data/processed/candidatos.csv`.
+
+## Pruebas automatizadas (`pytest`)
+
+```bash
+pytest -v
+```
+
+La suite en `tests/test_pipeline.py` corre offline y de forma determinística: valida nombres de archivo, limpieza de ruido/outliers preservando tránsitos, recuperación de período y profundidad con BLS sobre datos sintéticos, lógica de cruce contra el NASA Exoplanet Archive (incluida degradación por error de red y armónicos 0.5× / 2×), contrato de columnas LF del CSV y compatibilidad con `app.py`.

@@ -26,11 +26,13 @@ from typing import Any
 
 import lightkurve as lk
 import numpy as np
+import requests
 from dotenv import load_dotenv
 
 NOMBRE_MANIFIESTO = "manifiesto_descargas.json"
 NOMBRE_CSV_SALIDA = "candidatos.csv"
 ESTADO_INICIAL = "pendiente_revision_humana"
+NASA_TAP_URL = "https://exoplanetarchive.ipac.caltech.edu/TAP/sync"
 
 # Orden explícito de columnas para el CSV auditable
 COLUMNAS_CSV = [
@@ -48,6 +50,11 @@ COLUMNAS_CSV = [
     "fecha_descarga",
     "fecha_analisis",
     "archivo_local",
+    "nasa_archivo_consultado",
+    "nasa_planetas_conocidos",
+    "nasa_periodo_ref_dias",
+    "nasa_profundidad_ref_pct",
+    "nasa_nota_cruce",
     "estado_verificacion",
     "notas_auditoria",
 ]
@@ -163,10 +170,121 @@ def buscar_transito_bls(lc_limpia: lk.LightCurve) -> dict[str, float]:
     }
 
 
-def analizar_registro(registro: dict[str, Any]) -> dict[str, Any]:
+def consultar_exoplanet_archive(
+    id_estrella: str,
+    timeout: int = 15,
+) -> list[dict[str, Any]] | None:
     """
-    Ejecuta limpieza + detección sobre una entrada del manifiesto y arma la fila
-    auditable para `candidatos.csv`.
+    Consulta en modo SOLO LECTURA el NASA Exoplanet Archive (`pscomppars`)
+    para ver si la estrella ya tiene planetas confirmados registrados.
+
+    Si hay error de red o timeout devuelve `None` para que el pipeline no falle
+    y deje constancia explícita (`sin_conexion_a_nasa_archive`).
+    """
+    tic_seguro = id_estrella.replace("'", "")
+    consulta = (
+        "select hostname, pl_name, tic_id, pl_orbper, pl_trandep "
+        f"from pscomppars where tic_id='{tic_seguro}'"
+    )
+    try:
+        resp = requests.get(
+            NASA_TAP_URL,
+            params={"query": consulta, "format": "json"},
+            timeout=timeout,
+        )
+        resp.raise_for_status()
+        datos = resp.json()
+        return datos if isinstance(datos, list) else []
+    except Exception:  # noqa: BLE001 — degradación limpia si falla la red
+        return None
+
+
+def emparejar_planeta_nasa(
+    periodo_dias: float,
+    registros_nasa: list[dict[str, Any]] | None,
+    tolerancia_rel: float = 0.05,
+) -> dict[str, str | float]:
+    """
+    Compara el período detectado por BLS con los planetas confirmados devueltos
+    por el NASA Exoplanet Archive.
+
+    Es puramente informativo: NUNCA cambia `estado_verificacion`.
+    También detecta múltiplos/mitades simples (0.5x o 2x) porque BLS a veces
+    elige un armónico cuando hay ruido o pocos tránsitos.
+    """
+    if registros_nasa is None:
+        return {
+            "nasa_archivo_consultado": "error_red",
+            "nasa_planetas_conocidos": "",
+            "nasa_periodo_ref_dias": "",
+            "nasa_profundidad_ref_pct": "",
+            "nasa_nota_cruce": "sin_conexion_a_nasa_archive",
+        }
+
+    if len(registros_nasa) == 0:
+        return {
+            "nasa_archivo_consultado": "si",
+            "nasa_planetas_conocidos": "",
+            "nasa_periodo_ref_dias": "",
+            "nasa_profundidad_ref_pct": "",
+            "nasa_nota_cruce": "sin_planeta_confirmado_en_archivo",
+        }
+
+    nombres = sorted({str(r.get("pl_name", "")).strip() for r in registros_nasa if r.get("pl_name")})
+    mejor_fila: dict[str, Any] | None = None
+    mejor_error_rel = float("inf")
+    tipo_coincidencia = ""
+
+    for r in registros_nasa:
+        p_ref = r.get("pl_orbper")
+        if p_ref is None:
+            continue
+        p_ref_f = float(p_ref)
+        if p_ref_f <= 0:
+            continue
+
+        err_directo = abs(periodo_dias - p_ref_f) / p_ref_f
+        err_mitad = abs(periodo_dias - 0.5 * p_ref_f) / (0.5 * p_ref_f)
+        err_doble = abs(periodo_dias - 2.0 * p_ref_f) / (2.0 * p_ref_f)
+
+        if err_directo <= tolerancia_rel and err_directo < mejor_error_rel:
+            mejor_error_rel = err_directo
+            mejor_fila = r
+            tipo_coincidencia = "coincide_en_periodo_con_planeta_confirmado"
+        elif min(err_mitad, err_doble) <= tolerancia_rel and not tipo_coincidencia.startswith("coincide_en_periodo"):
+            err_arm = min(err_mitad, err_doble)
+            if err_arm < mejor_error_rel:
+                mejor_error_rel = err_arm
+                mejor_fila = r
+                tipo_coincidencia = "coincide_con_multiplo_o_mitad_del_periodo"
+
+    if mejor_fila is not None:
+        p_ref_out = round(float(mejor_fila["pl_orbper"]), 6)
+        prof_ref = mejor_fila.get("pl_trandep")
+        prof_ref_out: str | float = round(float(prof_ref), 5) if prof_ref is not None else ""
+        nota_cruce = f"{tipo_coincidencia}:{mejor_fila.get('pl_name', '')}"
+    else:
+        p_ref_out = ""
+        prof_ref_out = ""
+        nota_cruce = "estrella_con_planeta_pero_otro_periodo"
+
+    return {
+        "nasa_archivo_consultado": "si",
+        "nasa_planetas_conocidos": "; ".join(nombres),
+        "nasa_periodo_ref_dias": p_ref_out,
+        "nasa_profundidad_ref_pct": prof_ref_out,
+        "nasa_nota_cruce": nota_cruce,
+    }
+
+
+def analizar_registro(
+    registro: dict[str, Any],
+    consultar_nasa: bool = True,
+) -> dict[str, Any]:
+    """
+    Ejecuta limpieza + detección sobre una entrada del manifiesto, cruza en
+    solo lectura con el NASA Exoplanet Archive (si `consultar_nasa=True`) y
+    arma la fila auditable para `candidatos.csv`.
     """
     ruta_fits = Path(registro["archivo_local"])
     if not ruta_fits.exists():
@@ -175,6 +293,18 @@ def analizar_registro(registro: dict[str, Any]) -> dict[str, Any]:
     lc_cruda = lk.read(str(ruta_fits))
     lc_limpia = limpiar_curva(lc_cruda)
     metricas = buscar_transito_bls(lc_limpia)
+
+    if consultar_nasa:
+        registros_nasa = consultar_exoplanet_archive(registro["id_estrella"])
+        cruce_nasa = emparejar_planeta_nasa(metricas["periodo_dias"], registros_nasa)
+    else:
+        cruce_nasa = {
+            "nasa_archivo_consultado": "omitido",
+            "nasa_planetas_conocidos": "",
+            "nasa_periodo_ref_dias": "",
+            "nasa_profundidad_ref_pct": "",
+            "nasa_nota_cruce": "consulta_omitida",
+        }
 
     # Nota meramente descriptiva para ayudar al triaje humano (nunca confirma planetas)
     if metricas["sde_bls"] < 7.0:
@@ -197,6 +327,7 @@ def analizar_registro(registro: dict[str, Any]) -> dict[str, Any]:
         "fecha_descarga": registro.get("fecha_descarga", ""),
         "fecha_analisis": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "archivo_local": registro["archivo_local"],
+        **cruce_nasa,
         "estado_verificacion": ESTADO_INICIAL,
         "notas_auditoria": nota,
     }
@@ -232,6 +363,7 @@ def main() -> None:
                 f"  [OK] P={fila['periodo_dias']} d | "
                 f"prof={fila['profundidad_transito'] * 100:.3f}% ({fila['profundidad_ppm']} ppm) | "
                 f"dur={fila['duracion_horas']} h | SDE={fila['sde_bls']} | "
+                f"NASA={fila['nasa_nota_cruce']} | "
                 f"estado={fila['estado_verificacion']}",
                 flush=True,
             )

@@ -285,6 +285,16 @@ def main() -> None:
     # Metadatos de trazabilidad y enlace al NASA Exoplanet Archive
     with st.expander("Metadatos de origen y verificación externa", expanded=True):
         url_nasa = construir_url_consulta_nasa(id_estrella)
+        detalle_nasa = ""
+        if "nasa_archivo_consultado" in df.columns:
+            detalle_nasa = (
+                f"  \n- **Cruce automático NASA Archive (solo lectura):** "
+                f"`{fila['nasa_archivo_consultado']}` | "
+                f"planetas conocidos: `{fila['nasa_planetas_conocidos'] or 'ninguno'}` | "
+                f"período ref.: `{fila['nasa_periodo_ref_dias'] or '—'}` d | "
+                f"prof. ref.: `{fila['nasa_profundidad_ref_pct'] or '—'}`% | "
+                f"`{fila['nasa_nota_cruce']}`"
+            )
         st.markdown(
             f"- **Misión / Sector:** `{fila['mision']}` / sector `{sector}`  \n"
             f"- **Fuente:** {fila['fuente']}  \n"
@@ -293,6 +303,7 @@ def main() -> None:
             f"- **Fecha de análisis:** `{fila['fecha_analisis']}`  \n"
             f"- **Archivo local:** `{fila['archivo_local']}`  \n"
             f"- **Contraste NASA Exoplanet Archive (TAP JSON):** [Consultar {id_estrella}]({url_nasa})"
+            f"{detalle_nasa}"
         )
 
     # Gráficos científicos

@@ -6,7 +6,11 @@ python-dotenv>=1.0
 numpy>=1.26
 pandas>=2.2
 astropy>=6.0
+requests>=2.31
 
 # Etapa 3 — Visualización e inspección humana (src/app.py)
 matplotlib>=3.8
 streamlit>=1.35
+
+# Pruebas automatizadas
+pytest>=8.0
