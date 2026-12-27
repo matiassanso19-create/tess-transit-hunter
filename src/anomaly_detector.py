@@ -108,12 +108,14 @@ def cargar_configuracion() -> dict[str, Any]:
         "cache_path": cache_path,
         "sector": int(os.getenv("TESS_SECTOR", "2")),
         "batch_size": int(os.getenv("BATCH_SIZE", "250")),
+        "batch_offset": int(os.getenv("BATCH_OFFSET", "0")),
         "tmag_min": float(os.getenv("TMAG_MIN", "6.0")),
         "tmag_max": float(os.getenv("TMAG_MAX", "10.0")),
         "excluir_conocidos": os.getenv("EXCLUIR_CONOCIDOS", "true").strip().lower()
         in {"1", "true", "si", "sí", "yes"},
         "filtrar_repetitivos": os.getenv("FILTRAR_REPETITIVOS", "true").strip().lower()
         in {"1", "true", "si", "sí", "yes"},
+        "min_prof_iqr": float(os.getenv("MIN_PROF_IQR", "4.0")),
         "mast_timeout": int(os.getenv("MAST_TIMEOUT_SEG", "45")),
         "top_n_raw_save": int(os.getenv("TOP_N_RAW_SAVE", "20")),
         "top_n_reports": int(os.getenv("TOP_N_REPORTS", "20")),
@@ -505,8 +507,15 @@ def parsear_args() -> argparse.Namespace:
     )
     parser.add_argument("--sector", type=int, default=None)
     parser.add_argument("--batch-size", type=int, default=None)
+    parser.add_argument("--offset", type=int, default=None, help="Estrellas iniciales a saltar para barrer tandas sucesivas.")
     parser.add_argument("--tmag-min", type=float, default=None)
     parser.add_argument("--tmag-max", type=float, default=None)
+    parser.add_argument(
+        "--min-prof-iqr",
+        type=float,
+        default=None,
+        help="Umbral mínimo de profundidad/IQR para descartar ruido y variables suaves (0 desactiva).",
+    )
     parser.add_argument("--top-n", type=int, default=None, help="Cantidad de anomalías a graficar y guardar en raw/.")
     parser.add_argument("--incluir-conocidos", action="store_true")
     parser.add_argument(
@@ -529,8 +538,10 @@ def main() -> None:
 
     sector = args.sector if args.sector is not None else config["sector"]
     batch_size = args.batch_size if args.batch_size is not None else config["batch_size"]
+    offset = args.offset if args.offset is not None else config["batch_offset"]
     tmag_min = args.tmag_min if args.tmag_min is not None else config["tmag_min"]
     tmag_max = args.tmag_max if args.tmag_max is not None else config["tmag_max"]
+    min_prof_iqr = args.min_prof_iqr if args.min_prof_iqr is not None else config["min_prof_iqr"]
     top_n_reports = args.top_n if args.top_n is not None else config["top_n_reports"]
     top_n_raw = args.top_n if args.top_n is not None else config["top_n_raw_save"]
     excluir_conocidos = False if args.incluir_conocidos else config["excluir_conocidos"]
@@ -564,6 +575,7 @@ def main() -> None:
         estrellas, info_sector = batch_fetcher.obtener_lista_estrellas_sector(
             sector=sector,
             batch_size=batch_size,
+            offset=offset,
             tmag_min=tmag_min,
             tmag_max=tmag_max,
             exclusiones=exclusiones,
@@ -572,7 +584,8 @@ def main() -> None:
         urls_sector = batch_fetcher.obtener_indice_urls_sector(sector=sector)
         objetivos_por_tic = {e["tic_id"]: e for e in estrellas}
         print(
-            f"Sector {sector:02d} ({tmag_min} <= Tmag <= {tmag_max}) | "
+            f"Sector {sector:02d} (offset={offset}, {tmag_min} <= Tmag <= {tmag_max}, "
+            f"min_prof_iqr={min_prof_iqr}) | "
             f"{info_sector['excluidas_toi_o_confirmados']} excluidas por NASA | "
             f"{len(urls_sector)} URLs directas STScI | "
             f"procesando {len(estrellas)} estrellas en memoria...\n",
@@ -598,19 +611,37 @@ def main() -> None:
         if filas_repetitivas:
             print(
                 f"\nFiltro de repetitivos: {len(filas_repetitivas)} estrella(s) descartada(s) "
-                "por presentar >= 2 caídas profundas similares:",
+                "por presentar >= 2 caídas profundas similares.",
                 flush=True,
             )
-            for rep in filas_repetitivas:
+            # Mostramos solo las primeras 10 para mantener legible el log en lotes grandes
+            for rep in filas_repetitivas[:10]:
                 print(
                     f"  - TIC-{rep['tic_id']} (S{int(rep['sector']):02d}): "
                     f"{rep['num_eventos_similares']} eventos, "
                     f"sep_min={rep['separacion_min_eventos_dias']} d",
                     flush=True,
                 )
+            if len(filas_repetitivas) > 10:
+                print(f"  ... y {len(filas_repetitivas) - 10} más.", flush=True)
         filas_features = filas_unicas
         if not filas_features:
             print("\n[!] Todas las curvas analizadas fueron eventos repetitivos. Ningún monotránsito en este lote.")
+            return
+
+    if min_prof_iqr > 0.0:
+        antes = len(filas_features)
+        filas_features = [
+            f for f in filas_features if float(f.get("profundidad_sobre_iqr", 0.0)) >= min_prof_iqr
+        ]
+        descartadas_iqr = antes - len(filas_features)
+        print(
+            f"Filtro prof/IQR >= {min_prof_iqr}: {descartadas_iqr} estrella(s) descartada(s), "
+            f"{len(filas_features)} candidata(s) clara(s) restante(s).",
+            flush=True,
+        )
+        if not filas_features:
+            print("\n[!] Ninguna curva superó el umbral min_prof_iqr en este lote.")
             return
 
     df_rank = puntuar_anomalias(filas_features)

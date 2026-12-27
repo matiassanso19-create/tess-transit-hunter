@@ -202,13 +202,15 @@ def filtrar_estrellas_sector_df(
     tmag_max: float,
     exclusiones: set[str],
     tmag_min: float = 0.0,
+    offset: int = 0,
     excluir_conocidos: bool = True,
     fuente_lista: str = "",
 ) -> tuple[list[dict[str, Any]], dict[str, int]]:
     """
     Filtra un DataFrame de estrellas de un sector de TESS por rango de
-    magnitud (`tmag_min <= Tmag <= tmag_max`) y por exclusión de `TOIs`/planetas
-    confirmados. Función pura y testeable sin acceso a red.
+    magnitud (`tmag_min <= Tmag <= tmag_max`), excluye `TOIs`/planetas
+    confirmados y toma el segmento `[offset : offset + batch_size]`.
+    Función pura y testeable sin acceso a red.
     """
     df = df_sector.copy()
     df["tic_id_limpio"] = df["TICID"].map(normalizar_tic_id)
@@ -226,7 +228,8 @@ def filtrar_estrellas_sector_df(
     if excluir_conocidos:
         df = df[~df["es_toi_conocido"]]
 
-    df_lote = df.head(batch_size)
+    inicio = max(0, int(offset))
+    df_lote = df.iloc[inicio : inicio + batch_size]
     estrellas: list[dict[str, Any]] = []
     for _, fila in df_lote.iterrows():
         estrellas.append(
@@ -244,6 +247,7 @@ def filtrar_estrellas_sector_df(
     resumen = {
         "total_candidatas_tmag": total_tras_tmag,
         "excluidas_toi_o_confirmados": excluidas_por_catalogo,
+        "offset_aplicado": inicio,
         "seleccionadas_en_lote": len(estrellas),
     }
     return estrellas, resumen
@@ -255,12 +259,13 @@ def obtener_lista_estrellas_sector(
     tmag_max: float,
     exclusiones: set[str],
     tmag_min: float = 0.0,
+    offset: int = 0,
     excluir_conocidos: bool = True,
     timeout: int = 30,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """
     Descarga la lista oficial de objetivos del sector desde MIT/NASA y aplica
-    el filtro de brillo y el filtro previo de TOIs/confirmados.
+    el filtro de brillo, el filtro previo de TOIs/confirmados y el offset.
     """
     url_csv = resolver_url_lista_sector_mit(sector, timeout=timeout)
     resp = requests.get(url_csv, timeout=timeout)
@@ -274,6 +279,7 @@ def obtener_lista_estrellas_sector(
         tmag_max=tmag_max,
         exclusiones=exclusiones,
         tmag_min=tmag_min,
+        offset=offset,
         excluir_conocidos=excluir_conocidos,
         fuente_lista=url_csv,
     )
@@ -466,6 +472,7 @@ def parsear_args() -> argparse.Namespace:
     )
     parser.add_argument("--sector", type=int, default=None, help="Sector de TESS (ej. 2).")
     parser.add_argument("--batch-size", type=int, default=None, help="Cantidad máxima de estrellas del lote.")
+    parser.add_argument("--offset", type=int, default=None, help="Cantidad inicial de estrellas a saltar (para barrer tandas sucesivas).")
     parser.add_argument("--tmag-min", type=float, default=None, help="Magnitud TESS mínima (evita estrellas saturadas).")
     parser.add_argument("--tmag-max", type=float, default=None, help="Magnitud TESS máxima (brillo mínimo).")
     parser.add_argument(
@@ -492,13 +499,14 @@ def main() -> None:
 
     sector = args.sector if args.sector is not None else config["sector"]
     batch_size = args.batch_size if args.batch_size is not None else config["batch_size"]
+    offset = args.offset if args.offset is not None else config["batch_offset"]
     tmag_min = args.tmag_min if args.tmag_min is not None else config["tmag_min"]
     tmag_max = args.tmag_max if args.tmag_max is not None else config["tmag_max"]
     excluir_conocidos = False if args.incluir_conocidos else config["excluir_conocidos"]
 
     print("=== tess-transit-hunter | Etapa 1: batch_fetcher.py ===", flush=True)
     print(f"Sector TESS       : {sector}", flush=True)
-    print(f"Lote / Tmag       : {batch_size} estrellas / {tmag_min} <= Tmag <= {tmag_max}", flush=True)
+    print(f"Lote / offset     : {batch_size} estrellas (offset={offset}) / {tmag_min} <= Tmag <= {tmag_max}", flush=True)
     print(f"Excluir conocidos : {excluir_conocidos}", flush=True)
 
     exclusiones, info_nasa = cargar_o_actualizar_exclusiones_nasa(
@@ -515,6 +523,7 @@ def main() -> None:
     estrellas, info_sector = obtener_lista_estrellas_sector(
         sector=sector,
         batch_size=batch_size,
+        offset=offset,
         tmag_min=tmag_min,
         tmag_max=tmag_max,
         exclusiones=exclusiones,

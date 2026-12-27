@@ -54,6 +54,19 @@ def test_normalizar_tic_id_y_filtro_toi() -> None:
     assert resumen["excluidas_toi_o_confirmados"] == 1
     assert all(e["es_toi_conocido"] is False for e in estrellas)
 
+    estrellas_off, resumen_off = batch_fetcher.filtrar_estrellas_sector_df(
+        df_sector=df,
+        sector=2,
+        batch_size=10,
+        offset=1,
+        tmag_min=6.0,
+        tmag_max=10.0,
+        exclusiones={"102"},
+        excluir_conocidos=True,
+    )
+    assert [e["tic_id"] for e in estrellas_off] == ["104"]
+    assert resumen_off["offset_aplicado"] == 1
+
 
 def test_limpiar_y_normalizar_quita_picos_superiores_pero_conserva_caida() -> None:
     tiempo, flujo = _curva_base()
