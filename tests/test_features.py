@@ -149,3 +149,28 @@ def test_evento_pegado_a_hueco_marca_flag_y_asimetria_nan() -> None:
 
     assert feats["cerca_de_hueco"] is True
     assert math.isnan(feats["indice_asimetria_bajada_subida"])
+
+
+def test_contar_eventos_similares_distingue_unico_de_repetitivo() -> None:
+    # Monotránsito único
+    t_unico, f_unico = _curva_base(duracion_dias=12.0)
+    en_unico = np.abs(t_unico - 6.0) <= 0.12
+    f_unico[en_unico] -= 0.015
+    feats_unico = feature_extractor.extraer_features(
+        {"tic_id": "999010", "sector": 2, "tmag": 8.2, "es_toi_conocido": False, "lightcurve": lk.LightCurve(time=t_unico, flux=f_unico)}
+    )
+    assert feats_unico["num_eventos_similares"] == 1
+    assert feats_unico["es_evento_repetitivo"] is False
+    assert math.isnan(feats_unico["separacion_min_eventos_dias"])
+
+    # Júpiter caliente / binaria eclipsante con caídas cada ~1.0 día
+    t_rep, f_rep = _curva_base(duracion_dias=10.0)
+    for t0 in (1.5, 2.5, 3.5, 4.5, 5.5, 6.5):
+        f_rep[np.abs(t_rep - t0) <= 0.05] -= 0.012
+    feats_rep = feature_extractor.extraer_features(
+        {"tic_id": "999011", "sector": 2, "tmag": 8.2, "es_toi_conocido": False, "lightcurve": lk.LightCurve(time=t_rep, flux=f_rep)}
+    )
+    assert feats_rep["num_eventos_similares"] == 6
+    assert feats_rep["es_evento_repetitivo"] is True
+    assert abs(feats_rep["separacion_min_eventos_dias"] - 1.0) < 0.05
+

@@ -109,3 +109,25 @@ def test_generar_grafico_y_bitacora_siguen_convencion(tmp_path: Path) -> None:
     assert "abc1234" in texto
     assert "descartado_artefacto" in texto
     assert "pendiente_revision_humana" in texto
+
+
+def test_filtrar_eventos_repetitivos_excluye_jupiteres_calientes() -> None:
+    lc_unico = _hacer_curva("monotransit", seed=10)
+    lc_rep = _hacer_curva("normal", seed=11)
+    t = np.asarray(lc_rep.time.value, dtype=float)
+    f = np.asarray(lc_rep.flux.value, dtype=float)
+    for t0 in (2.0, 3.0, 4.0, 5.0):
+        f[np.abs(t - t0) <= 0.05] -= 0.015
+    lc_rep = lk.LightCurve(time=t, flux=f)
+
+    f_unico = feature_extractor.extraer_features(
+        {"tic_id": "8001", "sector": 2, "tmag": 8.5, "es_toi_conocido": False, "lightcurve": lc_unico}
+    )
+    f_rep = feature_extractor.extraer_features(
+        {"tic_id": "8002", "sector": 2, "tmag": 8.5, "es_toi_conocido": False, "lightcurve": lc_rep}
+    )
+
+    unicos, repetitivos = anomaly_detector.filtrar_eventos_repetitivos([f_unico, f_rep])
+    assert [x["tic_id"] for x in unicos] == ["8001"]
+    assert [x["tic_id"] for x in repetitivos] == ["8002"]
+

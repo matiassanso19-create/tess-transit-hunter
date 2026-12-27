@@ -175,6 +175,70 @@ def _detectar_cercania_hueco(tiempo: np.ndarray, t_evento: float) -> bool:
     return False
 
 
+def contar_eventos_similares(
+    tiempo: np.ndarray,
+    flujo_suave: np.ndarray,
+    linea_base: float,
+    profundidad: float,
+    duracion_horas: float,
+    fraccion_profundidad: float = 0.50,
+    sigma_minimo: float = 5.0,
+) -> dict[str, Any]:
+    """
+    Cuenta cuántas caídas profundas **distintas** comparables al mínimo
+    principal aparecen en todo el sector (sin correr un periodograma BLS).
+
+    - Una estrella con `num_eventos_similares == 1` es compatible con un
+      **evento único** (monotransit o exocometa aislado).
+    - Si `num_eventos_similares >= 2`, se marca `es_evento_repetitivo = True`
+      (típico de Júpiteres calientes o binarias eclipsantes) y se informa la
+      separación mínima entre mínimos consecutivos (`separacion_min_eventos_dias`).
+
+    Dos tramos por debajo del umbral se fusionan si están separados por menos de
+    `max(6 h, 2 * duracion_horas)`, evitando partir un único tránsito ruidoso.
+    """
+    if profundidad <= 0.0:
+        return {
+            "num_eventos_similares": 0,
+            "es_evento_repetitivo": False,
+            "separacion_min_eventos_dias": float("nan"),
+        }
+
+    mad_suave = float(np.median(np.abs(flujo_suave - linea_base)))
+    sigma_suave = 1.4826 * mad_suave
+    caida_minima = max(fraccion_profundidad * profundidad, sigma_minimo * sigma_suave)
+    umbral = linea_base - caida_minima
+
+    indices = np.where(flujo_suave < umbral)[0]
+    if indices.size == 0:
+        return {
+            "num_eventos_similares": 0,
+            "es_evento_repetitivo": False,
+            "separacion_min_eventos_dias": float("nan"),
+        }
+
+    separacion_fusion_dias = max(6.0, 2.0 * duracion_horas) / 24.0
+    grupos: list[list[int]] = [[int(indices[0])]]
+    for idx in indices[1:]:
+        idx_int = int(idx)
+        if (tiempo[idx_int] - tiempo[grupos[-1][-1]]) <= separacion_fusion_dias:
+            grupos[-1].append(idx_int)
+        else:
+            grupos.append([idx_int])
+
+    # Instante del punto más profundo dentro de cada grupo
+    tiempos_minimos = [float(tiempo[g[int(np.argmin(flujo_suave[g]))]]) for g in grupos]
+    num_eventos = len(tiempos_minimos)
+    es_repetitivo = num_eventos >= 2
+    sep_min = float(np.min(np.diff(tiempos_minimos))) if es_repetitivo else float("nan")
+
+    return {
+        "num_eventos_similares": num_eventos,
+        "es_evento_repetitivo": es_repetitivo,
+        "separacion_min_eventos_dias": round(sep_min, 4) if np.isfinite(sep_min) else float("nan"),
+    }
+
+
 def analizar_evento_principal(
     tiempo: np.ndarray,
     flujo: np.ndarray,
@@ -192,6 +256,10 @@ def analizar_evento_principal(
     - `> +0.30`: bajada rápida + recuperación lenta (posible exocometa / polvo).
     - `< -0.30`: bajada lenta + recuperación rápida (revisar posible artefacto).
     - `NaN`: si el evento queda truncado por un hueco o borde del sector.
+
+    Además cuenta cuántos eventos profundos similares hay en el sector para
+    marcar y filtrar automáticamente eventos repetitivos (Júpiteres calientes /
+    binarias eclipsantes).
     """
     flujo_suave = suavizar_para_deteccion(tiempo, flujo, ventana_minutos=ventana_minutos)
     idx_min = int(np.argmin(flujo_suave))
@@ -209,6 +277,9 @@ def analizar_evento_principal(
             "dur_subida_horas": 0.0,
             "indice_asimetria_bajada_subida": float("nan"),
             "cerca_de_hueco": cerca_de_hueco,
+            "num_eventos_similares": 0,
+            "es_evento_repetitivo": False,
+            "separacion_min_eventos_dias": float("nan"),
         }
 
     # Borde cuando la curva suavizada se mantiene claramente por debajo de la base
@@ -248,6 +319,14 @@ def analizar_evento_principal(
     else:
         asimetria = (dur_subida_h - dur_bajada_h) / duracion_total_h
 
+    repeticion = contar_eventos_similares(
+        tiempo=tiempo,
+        flujo_suave=flujo_suave,
+        linea_base=linea_base,
+        profundidad=profundidad,
+        duracion_horas=duracion_total_h,
+    )
+
     return {
         "t_evento_btjd": round(t_evento, 6),
         "profundidad_relativa": round(profundidad, 6),
@@ -256,6 +335,7 @@ def analizar_evento_principal(
         "dur_subida_horas": round(dur_subida_h, 3),
         "indice_asimetria_bajada_subida": round(asimetria, 4) if np.isfinite(asimetria) else float("nan"),
         "cerca_de_hueco": cerca_de_hueco,
+        **repeticion,
     }
 
 

@@ -75,6 +75,9 @@ COLUMNAS_CSV = [
     "dur_bajada_horas",
     "dur_subida_horas",
     "cerca_de_hueco",
+    "num_eventos_similares",
+    "es_evento_repetitivo",
+    "separacion_min_eventos_dias",
     "url_fuente",
     "grafico_reporte",
     "archivo_raw_local",
@@ -107,6 +110,8 @@ def cargar_configuracion() -> dict[str, Any]:
         "tmag_max": float(os.getenv("TMAG_MAX", "10.0")),
         "excluir_conocidos": os.getenv("EXCLUIR_CONOCIDOS", "true").strip().lower()
         in {"1", "true", "si", "sí", "yes"},
+        "filtrar_repetitivos": os.getenv("FILTRAR_REPETITIVOS", "true").strip().lower()
+        in {"1", "true", "si", "sí", "yes"},
         "mast_timeout": int(os.getenv("MAST_TIMEOUT_SEG", "45")),
         "top_n_raw_save": int(os.getenv("TOP_N_RAW_SAVE", "20")),
         "top_n_reports": int(os.getenv("TOP_N_REPORTS", "20")),
@@ -126,6 +131,19 @@ def obtener_commit_git() -> str:
         return resultado.stdout.strip() or "desconocido"
     except Exception:  # noqa: BLE001 — degradación limpia fuera de Git
         return "desconocido"
+
+
+def filtrar_eventos_repetitivos(
+    filas_features: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """
+    Separa el lote en `(unicos, repetitivos)` según `es_evento_repetitivo`.
+    Permite excluir Júpiteres calientes y binarias eclipsantes antes de entrenar
+    `IsolationForest` y de generar los reportes Top N.
+    """
+    unicos = [f for f in filas_features if not bool(f.get("es_evento_repetitivo", False))]
+    repetitivos = [f for f in filas_features if bool(f.get("es_evento_repetitivo", False))]
+    return unicos, repetitivos
 
 
 def puntuar_anomalias(
@@ -345,6 +363,8 @@ def generar_bitacora_markdown(
         estado = str(f["estado_verificacion"])
         grafico = str(f["grafico_reporte"]) or f"data/reports/TIC-{tic}_sector{sec:02d}.png"
         aviso_hueco = "Sí (revisar borde/gap)" if bool(f.get("cerca_de_hueco", False)) else "No"
+        n_ev = f.get("num_eventos_similares", "")
+        n_ev_txt = f"{int(n_ev)}" if pd.notna(n_ev) and str(n_ev) != "" else "—"
 
         lineas_tabla.append(
             f"| {rank} | `TIC-{tic}` | `{t_ev:.2f}` | `{prof_pct:.3f}` | `{dur_h:.2f}` | "
@@ -355,6 +375,7 @@ def generar_bitacora_markdown(
 - **Gráfico de referencia:** `{grafico}`
 - **Fecha exacta del mínimo (`t_evento_btjd`):** `{t_ev:.6f}`
 - **Cerca de hueco/borde (auto-check):** `{aviso_hueco}`
+- **Eventos profundos similares en el sector:** `{n_ev_txt}`
 - **Métricas clave:**
   - Profundidad relativa: `{prof_pct:.3f}%`
   - Duración aproximada: `{dur_h:.2f} hs`
@@ -451,6 +472,11 @@ def parsear_args() -> argparse.Namespace:
     parser.add_argument("--top-n", type=int, default=None, help="Cantidad de anomalías a graficar y guardar en raw/.")
     parser.add_argument("--incluir-conocidos", action="store_true")
     parser.add_argument(
+        "--incluir-repetitivos",
+        action="store_true",
+        help="Incluye eventos repetitivos (Júpiteres calientes / binarias) en el ranking.",
+    )
+    parser.add_argument(
         "--local-fits",
         type=Path,
         default=None,
@@ -470,6 +496,7 @@ def main() -> None:
     top_n_reports = args.top_n if args.top_n is not None else config["top_n_reports"]
     top_n_raw = args.top_n if args.top_n is not None else config["top_n_raw_save"]
     excluir_conocidos = False if args.incluir_conocidos else config["excluir_conocidos"]
+    filtrar_repetitivos = False if args.incluir_repetitivos else config["filtrar_repetitivos"]
 
     print("=== tess-transit-hunter | Etapa 3: anomaly_detector.py ===", flush=True)
     filas_features: list[dict[str, Any]] = []
@@ -520,6 +547,26 @@ def main() -> None:
     if not filas_features:
         print("\n[!] No se obtuvieron curvas válidas para puntuar. Revisar conectividad con MAST.")
         return
+
+    if filtrar_repetitivos:
+        filas_unicas, filas_repetitivas = filtrar_eventos_repetitivos(filas_features)
+        if filas_repetitivas:
+            print(
+                f"\nFiltro de repetitivos: {len(filas_repetitivas)} estrella(s) descartada(s) "
+                "por presentar >= 2 caídas profundas similares:",
+                flush=True,
+            )
+            for rep in filas_repetitivas:
+                print(
+                    f"  - TIC-{rep['tic_id']} (S{int(rep['sector']):02d}): "
+                    f"{rep['num_eventos_similares']} eventos, "
+                    f"sep_min={rep['separacion_min_eventos_dias']} d",
+                    flush=True,
+                )
+        filas_features = filas_unicas
+        if not filas_features:
+            print("\n[!] Todas las curvas analizadas fueron eventos repetitivos. Ningún monotránsito en este lote.")
+            return
 
     df_rank = puntuar_anomalias(filas_features)
     limite_top = max(top_n_reports, top_n_raw)
