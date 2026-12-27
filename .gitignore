@@ -1,0 +1,35 @@
+# Secretos y configuración local (NUNCA subir .env real)
+.env
+.env.*
+!.env.example
+
+# Entornos virtuales de Python
+venv/
+.venv/
+env/
+ENV/
+
+# Datos crudos pesados descargados de la NASA/TESS
+# Se conserva únicamente .gitkeep para mantener la carpeta en Git
+data/raw/*
+!data/raw/.gitkeep
+
+# Cachés de Python y herramientas de análisis
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Cachés científicas y notebooks
+.ipynb_checkpoints/
+.lightkurve-cache/
+.astropy/
+
+# Archivos del sistema operativo y editores
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
