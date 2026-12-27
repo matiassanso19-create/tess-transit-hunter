@@ -11,8 +11,8 @@ Proyecto abierto y educativo en Python para **descargar, analizar y auditar curv
 | Etapa | Módulo | Responsabilidad | Estado |
 | :--- | :--- | :--- | :--- |
 | 1 | `src/fetcher.py` | Descarga curvas de luz de 3–5 estrellas de prueba de TESS, guarda `.fits` locales en `data/raw/` y registra metadatos de trazabilidad en `data/raw/manifiesto_descargas.json`. | Completa |
-| 2 | `src/detector.py` | Limpia ruido básico, busca caídas periódicas de brillo (BLS) y exporta `data/processed/candidatos.csv` con columnas auditables. | En curso |
-| 3 | `src/app.py` | Interfaz visual simple para inspeccionar cada candidata y descartar falsos positivos a ojo. | Pendiente |
+| 2 | `src/detector.py` | Limpia ruido básico, busca caídas periódicas de brillo (BLS) y exporta `data/processed/candidatos.csv` con columnas auditables. | Completa |
+| 3 | `src/app.py` | Interfaz visual simple para inspeccionar cada candidata y descartar falsos positivos a ojo. | Completa |
 
 ---
 
@@ -32,7 +32,8 @@ tess-transit-hunter/
 │       └── candidatos.csv
 └── src/
     ├── fetcher.py
-    └── detector.py
+    ├── detector.py
+    └── app.py
 ```
 
 Los archivos pesados descargados en `data/raw/` (`.fits` y el manifiesto local) están ignorados por Git para mantener el repositorio liviano y reproducible.
@@ -65,3 +66,14 @@ python src/detector.py
 ```
 
 Lee las curvas locales registradas en `data/raw/manifiesto_descargas.json`, aplica limpieza básica (`remove_nans`, `normalize`, `remove_outliers`, `flatten`), ejecuta el periodograma *Box Least Squares* (BLS) y genera `data/processed/candidatos.csv` con todas las señales y su trazabilidad, siempre inicializadas en `estado_verificacion = pendiente_revision_humana`.
+
+## Uso — Etapa 3 (`app.py`)
+
+```bash
+streamlit run src/app.py
+```
+
+Abre una interfaz web local que reutiliza la misma limpieza de `detector.py` para mostrar:
+- La curva de luz limpia completa con los tránsitos predichos marcados.
+- El tránsito plegado en fase con mediana por intervalo (*binned*) para distinguir forma en U, forma en V o ruido.
+- Metadatos de origen, enlace directo a consulta TAP del NASA Exoplanet Archive y formulario para actualizar `estado_verificacion` y `notas_auditoria` en `data/processed/candidatos.csv`.
