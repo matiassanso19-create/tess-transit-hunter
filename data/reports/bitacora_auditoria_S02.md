@@ -3,18 +3,19 @@
 ## 1. Metadatos de la corrida
 - **Sector TESS analizado:** `Sector 02`
 - **Fecha de ejecución:** `2026-12-29`
-- **Cantidad de estrellas procesadas:** `1 estrellas`
+- **Cantidad de estrellas procesadas:** `2 estrellas`
 - **Archivo fuente de resultados:** `data/processed/monotransits_candidatos.csv`
 - **Criterio de exclusión previo:** Excluidos todos los `TOI` y exoplanetas confirmados en el NASA Exoplanet Archive al momento de la consulta.
-- **Versión del script / commit de GitHub:** `71a5d5f`
+- **Versión del script / commit de GitHub:** `d704763`
 
 ---
 
-## 2. Resumen del Top 1 (Vista rápida)
+## 2. Resumen del Top 2 (Vista rápida)
 
 | Rank | TIC ID | `t_evento_btjd` | Profundidad (%) | Duración (hs) | Asimetría | `anomaly_score` | Estado |
 |---:|---|---:|---:|---:|---:|---:|---|
-| 1 | `TIC-117546826` | `1381.27` | `0.626` | `17.43` | `NaN` | `0.0000` | `descartado_artefacto` |
+| 1 | `TIC-350027679` | `1380.22` | `0.841` | `1.87` | `NaN` | `0.0000` | `pendiente_revision_humana` |
+| 2 | `TIC-43364525` | `1375.85` | `0.518` | `1.27` | `0.368` | `0.0000` | `pendiente_revision_humana` |
 
 **Estados válidos:**
 - `pendiente_revision_humana`
@@ -27,27 +28,52 @@
 
 ## 3. Fichas de auditoría individual
 
-### Candidato #1 — `TIC-117546826`
-- **Gráfico de referencia:** `data/reports/TIC-117546826_sector02.png`
-- **Fecha exacta del mínimo (`t_evento_btjd`):** `1381.268023`
+### Candidato #1 — `TIC-350027679`
+- **Gráfico de referencia:** `data/reports/TIC-350027679_sector02.png`
+- **Fecha exacta del mínimo (`t_evento_btjd`):** `1380.219646`
 - **Cerca de hueco/borde (auto-check):** `Sí (revisar borde/gap)`
 - **Evento simultáneo con ≥ 3 estrellas (auto-check):** `No`
 - **Eventos profundos similares en el sector:** `1`
 - **Métricas clave:**
-  - Profundidad relativa: `0.626%`
-  - Duración aproximada: `17.43 hs`
-  - `skewness`: `-0.929` | `kurtosis`: `3.445`
+  - Profundidad relativa: `0.841%`
+  - Duración aproximada: `1.87 hs`
+  - `skewness`: `-0.179` | `kurtosis`: `1.333`
   - Índice de asimetría (bajada vs. subida): `NaN`
   - `anomaly_score`: `0.0000`
 
 #### Checklist de inspección visual (marcar con `x`)
-- [ ] **No coincide con un hueco de datos** *(cae justo en el borde final del Sector 2)*
-- [ ] **No hay picos similares en el fondo del cielo (`sap_bkg`)** ni luz dispersa de la Tierra/Luna *(subida fuerte 3.000 → 3.900 e⁻/s con dos picos de 4.100–4.250 e⁻/s sobre el evento)*
+- [ ] **No coincide con un hueco de datos**
+- [ ] **No hay picos similares en el fondo del cielo (`sap_bkg`)** ni luz dispersa de la Tierra/Luna
 - [ ] **Forma física coherente:** U (monotransit) / bajada brusca + cola lenta (exocometa) / V aguda (binaria)
-- [x] **No figura ya catalogado** en ExoFOP-TESS / Simbad *(0 TOIs, 0 CTOIs, 0 planetas)*
+- [ ] **No figura ya catalogado** en ExoFOP-TESS / Simbad
 
 #### Veredicto y notas
-- **Estado:** `descartado_artefacto`
-- **Motivo del descarte / Observaciones:** Caída de -0.626% truncada en el borde final del Sector 2 (`dur_subida_horas = 0.0`, `asim = NaN`), coincidiendo con rampa y picos bruscos de luz dispersa en `sap_bkg` (3.000 → 4.250 e⁻/s) sobre una oscilación suave continua (~±0.15%).
-- **Próximo paso (si es `candidato_interesante`):** N/A
-- **Fecha de revisión:** `2026-12-29`
+- **Estado:** `pendiente_revision_humana`
+- **Motivo del descarte / Observaciones:** _pendiente_
+- **Próximo paso (si es `candidato_interesante`):** _pendiente_
+- **Fecha de revisión:** `YYYY-MM-DD`
+
+### Candidato #2 — `TIC-43364525`
+- **Gráfico de referencia:** `data/reports/TIC-43364525_sector02.png`
+- **Fecha exacta del mínimo (`t_evento_btjd`):** `1375.852109`
+- **Cerca de hueco/borde (auto-check):** `No`
+- **Evento simultáneo con ≥ 3 estrellas (auto-check):** `No`
+- **Eventos profundos similares en el sector:** `1`
+- **Métricas clave:**
+  - Profundidad relativa: `0.518%`
+  - Duración aproximada: `1.27 hs`
+  - `skewness`: `-0.262` | `kurtosis`: `2.379`
+  - Índice de asimetría (bajada vs. subida): `0.368`
+  - `anomaly_score`: `0.0000`
+
+#### Checklist de inspección visual (marcar con `x`)
+- [ ] **No coincide con un hueco de datos**
+- [ ] **No hay picos similares en el fondo del cielo (`sap_bkg`)** ni luz dispersa de la Tierra/Luna
+- [ ] **Forma física coherente:** U (monotransit) / bajada brusca + cola lenta (exocometa) / V aguda (binaria)
+- [ ] **No figura ya catalogado** en ExoFOP-TESS / Simbad
+
+#### Veredicto y notas
+- **Estado:** `pendiente_revision_humana`
+- **Motivo del descarte / Observaciones:** _pendiente_
+- **Próximo paso (si es `candidato_interesante`):** _pendiente_
+- **Fecha de revisión:** `YYYY-MM-DD`
