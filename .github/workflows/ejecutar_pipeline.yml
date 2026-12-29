@@ -82,7 +82,8 @@ jobs:
           pip install -r requirements.txt
 
       - name: Ejecutar pruebas unitarias rápidas
-        run: pytest -q
+        # Solo tests/ del pipeline v2 (legacy/test_pipeline_v1.py requiere streamlit, que es opcional)
+        run: pytest tests/ -q
 
       - name: Ejecutar pipeline principal (headless)
         env:
