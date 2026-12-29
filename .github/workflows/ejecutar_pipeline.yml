@@ -1,0 +1,145 @@
+# Workflow de GitHub Actions para ejecutar el pipeline en la nube sin pantalla (headless).
+# Se dispara manualmente desde la pestaña "Actions" de GitHub (workflow_dispatch).
+# Incluye un cron semanal comentado listo para activar cuando quieras automatizarlo.
+
+name: Ejecutar pipeline tess-transit-hunter
+
+on:
+  workflow_dispatch:
+    inputs:
+      sector:
+        description: "Sector de TESS a analizar"
+        required: false
+        default: "2"
+        type: string
+      batch_size:
+        description: "Cantidad de estrellas en el lote"
+        required: false
+        default: "500"
+        type: string
+      offset:
+        description: "Estrellas iniciales a saltar (para no repetir tandas)"
+        required: false
+        default: "2250"
+        type: string
+      tmag_min:
+        description: "Magnitud TESS mínima (evita estrellas saturadas)"
+        required: false
+        default: "6.0"
+        type: string
+      tmag_max:
+        description: "Magnitud TESS máxima"
+        required: false
+        default: "10.0"
+        type: string
+      min_prof_iqr:
+        description: "Umbral mínimo profundidad / IQR (0 desactiva)"
+        required: false
+        default: "4.0"
+        type: string
+      max_prof:
+        description: "Profundidad máxima relativa (0.03 = 3%, 0 desactiva)"
+        required: false
+        default: "0.03"
+        type: string
+      top_n:
+        description: "Cantidad de candidatos a graficar en data/reports/"
+        required: false
+        default: "20"
+        type: string
+      workers:
+        description: "Hilos concurrentes para descarga directa STScI"
+        required: false
+        default: "6"
+        type: string
+
+  # Cron semanal opcional (descomentar las dos líneas de abajo cuando quieras activarlo):
+  # schedule:
+  #   - cron: "0 6 * * 1"   # Todos los lunes a las 06:00 UTC
+
+# Permiso necesario para hacer commit y push de los resultados al propio repositorio
+permissions:
+  contents: write
+
+jobs:
+  ejecutar_pipeline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Descargar el repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Instalar dependencias
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Ejecutar pruebas unitarias rápidas
+        run: pytest -q
+
+      - name: Ejecutar pipeline principal (headless)
+        env:
+          MPLBACKEND: Agg
+          SECTOR: ${{ inputs.sector }}
+          BATCH_SIZE: ${{ inputs.batch_size }}
+          BATCH_OFFSET: ${{ inputs.offset }}
+          TMAG_MIN: ${{ inputs.tmag_min }}
+          TMAG_MAX: ${{ inputs.tmag_max }}
+          MIN_PROF_IQR: ${{ inputs.min_prof_iqr }}
+          MAX_PROF: ${{ inputs.max_prof }}
+          TOP_N: ${{ inputs.top_n }}
+          WORKERS: ${{ inputs.workers }}
+        run: |
+          python src/anomaly_detector.py \
+            --sector "${SECTOR:-2}" \
+            --batch-size "${BATCH_SIZE:-500}" \
+            --offset "${BATCH_OFFSET:-2250}" \
+            --tmag-min "${TMAG_MIN:-6.0}" \
+            --tmag-max "${TMAG_MAX:-10.0}" \
+            --min-prof-iqr "${MIN_PROF_IQR:-4.0}" \
+            --max-prof "${MAX_PROF:-0.03}" \
+            --top-n "${TOP_N:-20}" \
+            --workers "${WORKERS:-6}" \
+            --append
+
+      - name: Guardar reportes como artifact descargable
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reportes-tess-s${{ inputs.sector || '2' }}-offset${{ inputs.offset || '2250' }}
+          path: data/reports/
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Publicar únicamente resultados nuevos (data/processed y data/reports)
+        env:
+          SECTOR: ${{ inputs.sector }}
+          BATCH_OFFSET: ${{ inputs.offset }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          # Solo agregamos salidas livianas de auditoría (NUNCA data/raw/, .env, venv/ ni __pycache__/)
+          git add data/processed/
+
+          # Opción A: .gitignore sigue intacto para tu entorno local; forzamos solo PNGs y bitácoras en CI
+          shopt -s nullglob
+          reportes=(data/reports/*.png data/reports/bitacora_auditoria_*.md)
+          if [ ${#reportes[@]} -gt 0 ]; then
+            git add -f "${reportes[@]}"
+          fi
+
+          if git diff --cached --quiet; then
+            echo "Sin cambios nuevos en data/processed/ ni data/reports/. No se crea commit."
+            exit 0
+          fi
+
+          git commit -m "chore(ci): resultados pipeline S${SECTOR:-2} offset=${BATCH_OFFSET:-2250}"
+          git push origin HEAD:main
