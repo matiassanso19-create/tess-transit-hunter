@@ -228,3 +228,26 @@ curl -C - -L -o tess2018234235059-s0002-0000000055499945-0121-s_lc.fits https://
     assert indice["100100827"].startswith("https://mast.stsci.edu/api/v0.1/Download/file/")
 
 
+def test_iterar_lote_concurrente(monkeypatch) -> None:
+    def _fake_download(objetivo, timeout_seg=45, urls_sector=None):
+        tic = str(objetivo["tic_id"])
+        if tic == "fail":
+            raise RuntimeError("error simulado")
+        if tic == "empty":
+            return None
+        return {"tic_id": tic, "sector": 2, "lightcurve": [1, 2, 3]}
+
+    monkeypatch.setattr(batch_fetcher, "descargar_curva_pdcsap_en_memoria", _fake_download)
+    estrellas = [
+        {"tic_id": str(i), "sector": 2, "tmag": 8.0} for i in range(10)
+    ] + [
+        {"tic_id": "fail", "sector": 2, "tmag": 8.0},
+        {"tic_id": "empty", "sector": 2, "tmag": 8.0},
+    ]
+
+    items_seq = list(batch_fetcher.iterar_lote_en_memoria(estrellas, max_workers=1))
+    items_par = list(batch_fetcher.iterar_lote_en_memoria(estrellas, max_workers=4))
+    assert {x["tic_id"] for x in items_seq} == {str(i) for i in range(10)}
+    assert {x["tic_id"] for x in items_par} == {str(i) for i in range(10)}
+
+

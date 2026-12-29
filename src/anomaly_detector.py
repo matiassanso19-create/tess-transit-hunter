@@ -119,6 +119,7 @@ def cargar_configuracion() -> dict[str, Any]:
         "min_prof_iqr": float(os.getenv("MIN_PROF_IQR", "4.0")),
         "max_prof": float(os.getenv("MAX_PROF", "0.03")),
         "mast_timeout": int(os.getenv("MAST_TIMEOUT_SEG", "45")),
+        "max_workers": max(1, int(os.getenv("MAX_WORKERS", "6"))),
         "top_n_raw_save": int(os.getenv("TOP_N_RAW_SAVE", "20")),
         "top_n_reports": int(os.getenv("TOP_N_REPORTS", "20")),
     }
@@ -592,6 +593,7 @@ def parsear_args() -> argparse.Namespace:
         help="Acumula sobrevivientes en monotransits_candidatos.csv sin borrar corridas previas.",
     )
     parser.add_argument("--top-n", type=int, default=None, help="Cantidad de anomalías a graficar y guardar en raw/.")
+    parser.add_argument("--workers", type=int, default=None, help="Hilos concurrentes de descarga (default 6).")
     parser.add_argument("--incluir-conocidos", action="store_true")
     parser.add_argument(
         "--incluir-repetitivos",
@@ -618,6 +620,7 @@ def main() -> None:
     tmag_max = args.tmag_max if args.tmag_max is not None else config["tmag_max"]
     min_prof_iqr = args.min_prof_iqr if args.min_prof_iqr is not None else config["min_prof_iqr"]
     max_prof = args.max_prof if args.max_prof is not None else config["max_prof"]
+    workers = max(1, args.workers if args.workers is not None else config["max_workers"])
     top_n_reports = args.top_n if args.top_n is not None else config["top_n_reports"]
     top_n_raw = args.top_n if args.top_n is not None else config["top_n_raw_save"]
     excluir_conocidos = False if args.incluir_conocidos else config["excluir_conocidos"]
@@ -663,7 +666,7 @@ def main() -> None:
         objetivos_por_tic = {e["tic_id"]: e for e in estrellas}
         print(
             f"Sector {sector:02d} (offset={offset}, {tmag_min} <= Tmag <= {tmag_max}, "
-            f"min_prof_iqr={min_prof_iqr}, max_prof={max_prof}) | "
+            f"min_prof_iqr={min_prof_iqr}, max_prof={max_prof}, workers={workers}) | "
             f"{excluidas_nasa} excluidas por NASA | "
             f"{len(urls_sector)} URLs directas STScI | "
             f"procesando {len(estrellas)} estrellas en memoria...\n",
@@ -673,6 +676,7 @@ def main() -> None:
             estrellas,
             timeout_seg=config["mast_timeout"],
             urls_sector=urls_sector,
+            max_workers=workers,
         ):
             try:
                 feats = feature_extractor.extraer_features(item)

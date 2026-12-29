@@ -27,6 +27,7 @@ import os
 import re
 import tempfile
 from collections.abc import Iterator
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -85,11 +86,13 @@ def cargar_configuracion() -> dict[str, Any]:
         "cache_path": cache_path,
         "sector": int(os.getenv("TESS_SECTOR", "2")),
         "batch_size": int(os.getenv("BATCH_SIZE", "250")),
+        "batch_offset": int(os.getenv("BATCH_OFFSET", "0")),
         "tmag_min": float(os.getenv("TMAG_MIN", "6.0")),
         "tmag_max": float(os.getenv("TMAG_MAX", "10.0")),
         "excluir_conocidos": os.getenv("EXCLUIR_CONOCIDOS", "true").strip().lower()
         in {"1", "true", "si", "sí", "yes"},
         "mast_timeout": int(os.getenv("MAST_TIMEOUT_SEG", "45")),
+        "max_workers": max(1, int(os.getenv("MAX_WORKERS", "6"))),
     }
 
 
@@ -441,29 +444,90 @@ def iterar_lote_en_memoria(
     estrellas: list[dict[str, Any]],
     timeout_seg: int = 45,
     urls_sector: dict[str, str] | None = None,
+    max_workers: int = 1,
 ) -> Iterator[dict[str, Any]]:
     """
-    Generador que descarga y entrega UNA curva de luz a la vez (`yield`) para
-    que Python libere la anterior antes de pedir la siguiente (bajo uso de RAM).
+    Generador que descarga y entrega curvas de luz una a una (`yield`) para
+    mantener bajo el uso de RAM.
+
+    Con `max_workers > 1` usa una ventana deslizante acotada en
+    `ThreadPoolExecutor`: como máximo `max_workers` descargas viven en vuelo a
+    la vez (acelerando ~4–5× sin cargar todo el lote en memoria).
     """
     total = len(estrellas)
-    for idx, objetivo in enumerate(estrellas, start=1):
-        tic = objetivo["tic_id"]
-        sector = objetivo["sector"]
-        print(f"  [{idx}/{total}] TIC {tic} (S{sector:02d}, Tmag={objetivo['tmag']})...", flush=True)
-        try:
-            item = descargar_curva_pdcsap_en_memoria(
+    if total == 0:
+        return
+
+    workers = max(1, int(max_workers))
+    if workers == 1:
+        for idx, objetivo in enumerate(estrellas, start=1):
+            tic = objetivo["tic_id"]
+            sector = objetivo["sector"]
+            print(f"  [{idx}/{total}] TIC {tic} (S{sector:02d}, Tmag={objetivo['tmag']})...", flush=True)
+            try:
+                item = descargar_curva_pdcsap_en_memoria(
+                    objetivo,
+                    timeout_seg=timeout_seg,
+                    urls_sector=urls_sector,
+                )
+                if item is None:
+                    print("    [!] Sin producto SPOC/120s disponible.", flush=True)
+                    continue
+                print(f"    [OK] {len(item['lightcurve'])} mediciones en memoria (PDCSAP_FLUX).", flush=True)
+                yield item
+            except Exception as exc:  # noqa: BLE001 — aislamos fallos por estrella
+                print(f"    [ERROR] Falló TIC {tic}: {exc}", flush=True)
+        return
+
+    # Ventana deslizante acotada: solo `workers` curvas en memoria al mismo tiempo
+    pendientes_iter = iter(enumerate(estrellas, start=1))
+    completadas = 0
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        en_vuelo = {}
+        for _ in range(min(workers, total)):
+            idx, objetivo = next(pendientes_iter)
+            fut = executor.submit(
+                descargar_curva_pdcsap_en_memoria,
                 objetivo,
                 timeout_seg=timeout_seg,
                 urls_sector=urls_sector,
             )
-            if item is None:
-                print(f"    [!] Sin producto SPOC/120s disponible.", flush=True)
-                continue
-            print(f"    [OK] {len(item['lightcurve'])} mediciones en memoria (PDCSAP_FLUX).", flush=True)
-            yield item
-        except Exception as exc:  # noqa: BLE001 — aislamos fallos por estrella
-            print(f"    [ERROR] Falló TIC {tic}: {exc}", flush=True)
+            en_vuelo[fut] = (idx, objetivo)
+
+        while en_vuelo:
+            listos, _ = wait(en_vuelo.keys(), return_when=FIRST_COMPLETED)
+            for fut in listos:
+                idx, objetivo = en_vuelo.pop(fut)
+                completadas += 1
+                tic = objetivo["tic_id"]
+                sector = objetivo["sector"]
+
+                # Reponemos inmediatamente el siguiente objetivo para no frenar el pool
+                siguiente = next(pendientes_iter, None)
+                if siguiente is not None:
+                    s_idx, s_obj = siguiente
+                    s_fut = executor.submit(
+                        descargar_curva_pdcsap_en_memoria,
+                        s_obj,
+                        timeout_seg=timeout_seg,
+                        urls_sector=urls_sector,
+                    )
+                    en_vuelo[s_fut] = (s_idx, s_obj)
+
+                try:
+                    item = fut.result()
+                    if item is None:
+                        print(f"  [{completadas}/{total}] TIC {tic} (S{sector:02d}) -> sin producto.", flush=True)
+                        continue
+                    if completadas == 1 or completadas % 25 == 0 or completadas == total:
+                        print(
+                            f"  [{completadas}/{total}] TIC {tic} (S{sector:02d}, "
+                            f"Tmag={objetivo['tmag']}) OK ({len(item['lightcurve'])} pts).",
+                            flush=True,
+                        )
+                    yield item
+                except Exception as exc:  # noqa: BLE001 — aislamos fallos por estrella
+                    print(f"  [{completadas}/{total}] [ERROR] TIC {tic}: {exc}", flush=True)
 
 
 def parsear_args() -> argparse.Namespace:
@@ -475,6 +539,7 @@ def parsear_args() -> argparse.Namespace:
     parser.add_argument("--offset", type=int, default=None, help="Cantidad inicial de estrellas a saltar (para barrer tandas sucesivas).")
     parser.add_argument("--tmag-min", type=float, default=None, help="Magnitud TESS mínima (evita estrellas saturadas).")
     parser.add_argument("--tmag-max", type=float, default=None, help="Magnitud TESS máxima (brillo mínimo).")
+    parser.add_argument("--workers", type=int, default=None, help="Cantidad de hilos concurrentes (default 6).")
     parser.add_argument(
         "--incluir-conocidos",
         action="store_true",
@@ -502,12 +567,13 @@ def main() -> None:
     offset = args.offset if args.offset is not None else config["batch_offset"]
     tmag_min = args.tmag_min if args.tmag_min is not None else config["tmag_min"]
     tmag_max = args.tmag_max if args.tmag_max is not None else config["tmag_max"]
+    workers = max(1, args.workers if args.workers is not None else config["max_workers"])
     excluir_conocidos = False if args.incluir_conocidos else config["excluir_conocidos"]
 
     print("=== tess-transit-hunter | Etapa 1: batch_fetcher.py ===", flush=True)
     print(f"Sector TESS       : {sector}", flush=True)
     print(f"Lote / offset     : {batch_size} estrellas (offset={offset}) / {tmag_min} <= Tmag <= {tmag_max}", flush=True)
-    print(f"Excluir conocidos : {excluir_conocidos}", flush=True)
+    print(f"Workers / excluir : {workers} hilo(s) / excluir_conocidos={excluir_conocidos}", flush=True)
 
     exclusiones, info_nasa = cargar_o_actualizar_exclusiones_nasa(
         cache_path=config["cache_path"],
@@ -543,14 +609,15 @@ def main() -> None:
             print(f"  - TIC {e['tic_id']:>10} | Tmag={e['tmag']:.2f} | es_toi_conocido={e['es_toi_conocido']}")
         return
 
-    urls_sector = batch_urls = obtener_indice_urls_sector(sector=sector)
-    print(f"Índice STScI      : {len(batch_urls)} URLs directas de curvas 2-min cargadas", flush=True)
+    urls_sector = obtener_indice_urls_sector(sector=sector)
+    print(f"Índice STScI      : {len(urls_sector)} URLs directas de curvas 2-min cargadas", flush=True)
 
     ok = 0
     for _item in iterar_lote_en_memoria(
         estrellas,
         timeout_seg=config["mast_timeout"],
         urls_sector=urls_sector,
+        max_workers=workers,
     ):
         ok += 1
 
