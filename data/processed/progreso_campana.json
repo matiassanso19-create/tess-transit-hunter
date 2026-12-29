@@ -1,12 +1,12 @@
 {
   "resumen": {
-    "total_escaneadas_ok": 1250,
-    "total_descartadas_repetitivas": 1215,
-    "total_descartadas_prof_iqr": 28,
-    "total_descartadas_prof_profunda": 1,
+    "total_escaneadas_ok": 2250,
+    "total_descartadas_repetitivas": 2179,
+    "total_descartadas_prof_iqr": 63,
+    "total_descartadas_prof_profunda": 2,
     "total_sobrevivientes": 6,
-    "cantidad_lotes": 3,
-    "actualizado_utc": "2026-12-27T17:52:50+00:00"
+    "cantidad_lotes": 4,
+    "actualizado_utc": "2026-12-29T20:37:07+00:00"
   },
   "lotes": [
     {
@@ -75,6 +75,27 @@
       "candidatos_tics": [],
       "commit_hash": "77a2c80",
       "fecha_utc": "2026-12-27T17:51:40+00:00"
+    },
+    {
+      "sector": 2,
+      "offset": 1250,
+      "batch_size": 1000,
+      "tmag_min": 6.0,
+      "tmag_max": 10.0,
+      "min_prof_iqr": 4.0,
+      "max_prof": 0.03,
+      "excluidas_nasa": 127,
+      "escaneadas_ok": 1000,
+      "descartadas_repetitivas": 964,
+      "descartadas_prof_iqr": 35,
+      "descartadas_prof_profunda": 1,
+      "eb_profundas_tics": [
+        "TIC-9146275 (17.67%, t=1363.472138)"
+      ],
+      "sobrevivientes": 0,
+      "candidatos_tics": [],
+      "commit_hash": "025957a",
+      "fecha_utc": "2026-12-29T20:37:07+00:00"
     }
   ]
 }
