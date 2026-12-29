@@ -715,6 +715,7 @@ def main() -> None:
                 "eb_profundas_tics": eb_profundas_tics,
                 "sobrevivientes": sobrevivientes_n,
                 "candidatos_tics": tics_sobrevivientes,
+                "orden_embudo": "iqr_antes_repetitivas",
                 "commit_hash": obtener_commit_git(),
                 "fecha_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             },
@@ -725,12 +726,30 @@ def main() -> None:
             flush=True,
         )
 
+    # Primero filtramos por relación señal/ruido (prof/IQR) para no etiquetar
+    # estrellas quietas o ruidosas como "repetitivas".
+    if min_prof_iqr > 0.0:
+        antes = len(filas_features)
+        filas_features = [
+            f for f in filas_features if float(f.get("profundidad_sobre_iqr", 0.0)) >= min_prof_iqr
+        ]
+        descartadas_iqr = antes - len(filas_features)
+        print(
+            f"\nFiltro prof/IQR >= {min_prof_iqr}: {descartadas_iqr} estrella(s) sin señal descartada(s), "
+            f"{len(filas_features)} con señal real.",
+            flush=True,
+        )
+        if not filas_features:
+            print("\n[!] Ninguna curva superó el umbral min_prof_iqr en este lote.")
+            _guardar_avance(0, [])
+            return
+
     if filtrar_repetitivos:
         filas_unicas, filas_repetitivas = filtrar_eventos_repetitivos(filas_features)
         descartadas_rep = len(filas_repetitivas)
         if filas_repetitivas:
             print(
-                f"\nFiltro de repetitivos: {descartadas_rep} estrella(s) descartada(s) "
+                f"Filtro de repetitivos (sobre curvas con señal): {descartadas_rep} estrella(s) descartada(s) "
                 "por presentar >= 2 caídas profundas similares.",
                 flush=True,
             )
@@ -745,23 +764,7 @@ def main() -> None:
                 print(f"  ... y {descartadas_rep - 10} más.", flush=True)
         filas_features = filas_unicas
         if not filas_features:
-            print("\n[!] Todas las curvas analizadas fueron eventos repetitivos. Ningún monotránsito en este lote.")
-            _guardar_avance(0, [])
-            return
-
-    if min_prof_iqr > 0.0:
-        antes = len(filas_features)
-        filas_features = [
-            f for f in filas_features if float(f.get("profundidad_sobre_iqr", 0.0)) >= min_prof_iqr
-        ]
-        descartadas_iqr = antes - len(filas_features)
-        print(
-            f"Filtro prof/IQR >= {min_prof_iqr}: {descartadas_iqr} estrella(s) descartada(s), "
-            f"{len(filas_features)} candidata(s) restante(s).",
-            flush=True,
-        )
-        if not filas_features:
-            print("\n[!] Ninguna curva superó el umbral min_prof_iqr en este lote.")
+            print("\n[!] Todas las curvas con señal fueron eventos repetitivos. Ningún monotránsito en este lote.")
             _guardar_avance(0, [])
             return
 

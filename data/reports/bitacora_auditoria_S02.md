@@ -14,7 +14,7 @@
 
 | Rank | TIC ID | `t_evento_btjd` | Profundidad (%) | Duración (hs) | Asimetría | `anomaly_score` | Estado |
 |---:|---|---:|---:|---:|---:|---:|---|
-| 1 | `TIC-117546826` | `1381.27` | `0.626` | `17.43` | `NaN` | `0.0000` | `pendiente_revision_humana` |
+| 1 | `TIC-117546826` | `1381.27` | `0.626` | `17.43` | `NaN` | `0.0000` | `descartado_artefacto` |
 
 **Estados válidos:**
 - `pendiente_revision_humana`
@@ -41,13 +41,13 @@
   - `anomaly_score`: `0.0000`
 
 #### Checklist de inspección visual (marcar con `x`)
-- [ ] **No coincide con un hueco de datos**
-- [ ] **No hay picos similares en el fondo del cielo (`sap_bkg`)** ni luz dispersa de la Tierra/Luna
+- [ ] **No coincide con un hueco de datos** *(cae justo en el borde final del Sector 2)*
+- [ ] **No hay picos similares en el fondo del cielo (`sap_bkg`)** ni luz dispersa de la Tierra/Luna *(subida fuerte 3.000 → 3.900 e⁻/s con dos picos de 4.100–4.250 e⁻/s sobre el evento)*
 - [ ] **Forma física coherente:** U (monotransit) / bajada brusca + cola lenta (exocometa) / V aguda (binaria)
-- [ ] **No figura ya catalogado** en ExoFOP-TESS / Simbad
+- [x] **No figura ya catalogado** en ExoFOP-TESS / Simbad *(0 TOIs, 0 CTOIs, 0 planetas)*
 
 #### Veredicto y notas
-- **Estado:** `pendiente_revision_humana`
-- **Motivo del descarte / Observaciones:** _pendiente_
-- **Próximo paso (si es `candidato_interesante`):** _pendiente_
-- **Fecha de revisión:** `YYYY-MM-DD`
+- **Estado:** `descartado_artefacto`
+- **Motivo del descarte / Observaciones:** Caída de -0.626% truncada en el borde final del Sector 2 (`dur_subida_horas = 0.0`, `asim = NaN`), coincidiendo con rampa y picos bruscos de luz dispersa en `sap_bkg` (3.000 → 4.250 e⁻/s) sobre una oscilación suave continua (~±0.15%).
+- **Próximo paso (si es `candidato_interesante`):** N/A
+- **Fecha de revisión:** `2026-12-29`
