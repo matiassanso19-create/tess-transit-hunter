@@ -14,8 +14,8 @@
 
 | Rank | TIC ID | `t_evento_btjd` | Profundidad (%) | Duración (hs) | Asimetría | `anomaly_score` | Estado |
 |---:|---|---:|---:|---:|---:|---:|---|
-| 1 | `TIC-300039099` | `1379.65` | `2.450` | `5.77` | `NaN` | `0.0000` | `pendiente_revision_humana` |
-| 2 | `TIC-89545255` | `1372.54` | `0.589` | `4.83` | `-0.503` | `0.0000` | `pendiente_revision_humana` |
+| 1 | `TIC-300039099` | `1379.65` | `2.450` | `5.77` | `NaN` | `0.0000` | `descartado_artefacto` |
+| 2 | `TIC-89545255` | `1372.54` | `0.589` | `4.83` | `-0.503` | `0.0000` | `descartado_artefacto` |
 
 **Estados válidos:**
 - `pendiente_revision_humana`
@@ -42,16 +42,16 @@
   - `anomaly_score`: `0.0000`
 
 #### Checklist de inspección visual (marcar con `x`)
-- [ ] **No coincide con un hueco de datos**
-- [ ] **No hay picos similares en el fondo del cielo (`sap_bkg`)** ni luz dispersa de la Tierra/Luna
+- [ ] **No coincide con un hueco de datos** *(rampa pegada al borde final del Sector 2)*
+- [ ] **No hay picos similares en el fondo del cielo (`sap_bkg`)** ni luz dispersa de la Tierra/Luna *(subida masiva 2.000 → 8.200 e⁻/s)*
 - [ ] **Forma física coherente:** U (monotransit) / bajada brusca + cola lenta (exocometa) / V aguda (binaria)
-- [ ] **No figura ya catalogado** en ExoFOP-TESS / Simbad
+- [x] **No figura ya catalogado** en ExoFOP-TESS / Simbad *(0 TOIs, 0 CTOIs, 0 planetas)*
 
 #### Veredicto y notas
-- **Estado:** `pendiente_revision_humana`
-- **Motivo del descarte / Observaciones:** _pendiente_
-- **Próximo paso (si es `candidato_interesante`):** _pendiente_
-- **Fecha de revisión:** `YYYY-MM-DD`
+- **Estado:** `descartado_artefacto`
+- **Motivo del descarte / Observaciones:** Rampa descendente de -2.450% truncada en el borde final del Sector 2 (`dur_subida_horas = 0.0`, `asim = NaN`), causada por luz dispersa masiva en `sap_bkg` (2.000 → 8.200 e⁻/s).
+- **Próximo paso (si es `candidato_interesante`):** N/A
+- **Fecha de revisión:** `2026-12-30`
 
 ### Candidato #2 — `TIC-89545255`
 - **Gráfico de referencia:** `data/reports/TIC-89545255_sector02.png`
@@ -67,13 +67,13 @@
   - `anomaly_score`: `0.0000`
 
 #### Checklist de inspección visual (marcar con `x`)
-- [ ] **No coincide con un hueco de datos**
-- [ ] **No hay picos similares en el fondo del cielo (`sap_bkg`)** ni luz dispersa de la Tierra/Luna
+- [ ] **No coincide con un hueco de datos** *(hueco y pico positivo justo en medio)*
+- [ ] **No hay picos similares en el fondo del cielo (`sap_bkg`)** ni luz dispersa de la Tierra/Luna *(doble loma +105 e⁻/s en `sap_bkg`, 1.950 → 2.055 e⁻/s)*
 - [ ] **Forma física coherente:** U (monotransit) / bajada brusca + cola lenta (exocometa) / V aguda (binaria)
-- [ ] **No figura ya catalogado** en ExoFOP-TESS / Simbad
+- [x] **No figura ya catalogado** en ExoFOP-TESS / Simbad *(0 TOIs, 0 CTOIs, 0 planetas)*
 
 #### Veredicto y notas
-- **Estado:** `pendiente_revision_humana`
-- **Motivo del descarte / Observaciones:** _pendiente_
-- **Próximo paso (si es `candidato_interesante`):** _pendiente_
-- **Fecha de revisión:** `YYYY-MM-DD`
+- **Estado:** `descartado_artefacto`
+- **Motivo del descarte / Observaciones:** Artefacto de fondo por doble pico de +105 e⁻/s en `sap_bkg` (1.950 → 2.055 e⁻/s) coincidente con hueco y pico positivo, generando una caída artificial de -0.589% (`asim = -0.503`).
+- **Próximo paso (si es `candidato_interesante`):** N/A
+- **Fecha de revisión:** `2026-12-30`
