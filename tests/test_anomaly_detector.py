@@ -167,7 +167,25 @@ def test_exportar_append_y_progreso_campana(tmp_path: Path) -> None:
     assert res2["cantidad_lotes"] == 2
 
     cfg = anomaly_detector.cargar_configuracion()
-    assert "progress_path" in cfg and "max_prof" in cfg
+    assert "progress_path" in cfg and "max_prof" in cfg and "max_sap_bkg_z" in cfg
 
 
+def test_resolver_siguiente_lote_avanza_y_cambia_sector(tmp_path: Path) -> None:
+    ruta_prog = tmp_path / "progreso_campana.json"
+    # Sin archivo aún -> arranca en sector_inicial=3, offset=0
+    assert anomaly_detector.resolver_siguiente_lote(ruta_prog, lambda s: 7854, sector_inicial=3) == (3, 0)
 
+    # Dentro del Sector 3 (quedan estrellas después de 2200)
+    anomaly_detector.registrar_progreso_campana(
+        ruta_prog,
+        {"sector": 3, "offset": 0, "batch_size": 2200, "escaneadas_ok": 2200, "descartadas_sap_bkg": 2},
+    )
+    assert anomaly_detector.resolver_siguiente_lote(ruta_prog, lambda s: 7854) == (3, 2200)
+
+    # Cuando se termina el Sector 3 -> pasa automáticamente a Sector 4, offset=0
+    res = anomaly_detector.registrar_progreso_campana(
+        ruta_prog,
+        {"sector": 3, "offset": 6200, "batch_size": 1700, "escaneadas_ok": 1654, "descartadas_sap_bkg": 1},
+    )
+    assert res["total_descartadas_sap_bkg"] == 3
+    assert anomaly_detector.resolver_siguiente_lote(ruta_prog, lambda s: 7854) == (4, 0)

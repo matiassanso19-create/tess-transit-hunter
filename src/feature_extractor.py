@@ -43,6 +43,9 @@ UMBRAL_HUECO_DIAS = 0.10
 MARGEN_HUECO_DIAS = 0.25
 # Recorte por defecto al inicio/fin del sector y junto a huecos grandes (6 horas)
 MARGEN_RECORTE_DIAS = 0.25
+# Umbral calibrado sobre Sector 2-3 para vetar picos/rampas positivas en sap_bkg:
+# 5 falsos positivos auditados dieron 25.0–622.6 sigma; 8 eclipses reales dieron -0.9–2.4 sigma.
+MAX_SAP_BKG_Z_DEFAULT = 8.0
 
 
 def recortar_bordes_y_huecos(
@@ -383,6 +386,89 @@ def analizar_evento_principal(
     }
 
 
+def calcular_metrica_fondo_sap_bkg(
+    lc: lk.LightCurve,
+    t_evento: float,
+    duracion_horas: float,
+    max_z: float = MAX_SAP_BKG_Z_DEFAULT,
+) -> dict[str, Any]:
+    """
+    Mide si el flujo de fondo del cielo (`sap_bkg`) presenta un **pico o rampa
+    positiva** significativa sobre `t_evento` respecto a su línea base local.
+
+    Por qué solo positivo y con ruido de alta frecuencia (`sigma_hf`):
+    - Los eclipses reales profundos en estrellas brillantes producen una leve
+      muesca **negativa** espejo (~15–35 e⁻/s) en `sap_bkg` por las alas de la
+      PSF; usar solo el exceso positivo evita vetar eclipses verdaderos.
+    - La luz dispersa de la Tierra/Luna y el paso de objetos del Sistema Solar
+      generan subidas **positivas** marcadas (`25–623 σ` en los 5 falsos
+      positivos auditados de Sector 2, frente a `-0.9–2.4 σ` en los 8 eclipses
+      reales de Sectores 2–3).
+    - `sigma_hf = 1.4826 * median(|Δsap_bkg|) / sqrt(2)` mide el ruido real
+      cadencia a cadencia sin que una rampa lenta infle la escala.
+
+    Si la curva no tiene `sap_bkg` o hay muy pocos puntos válidos, devuelve
+    `NaN` y `posible_artefacto_fondo = False` (no veta a ciegas).
+    """
+    sin_datos = {
+        "sap_bkg_z_pos": float("nan"),
+        "sap_bkg_delta_pct": float("nan"),
+        "posible_artefacto_fondo": False,
+    }
+    col_bkg = None
+    if hasattr(lc, "columns"):
+        for nombre in ("sap_bkg", "SAP_BKG"):
+            if nombre in lc.columns:
+                col_bkg = nombre
+                break
+    if col_bkg is None or not np.isfinite(t_evento):
+        return sin_datos
+
+    t_arr = np.asarray(lc.time.value, dtype=float)
+    b_arr = np.asarray(lc[col_bkg].value, dtype=float)
+    validos = np.isfinite(t_arr) & np.isfinite(b_arr)
+    t_arr = t_arr[validos]
+    b_arr = b_arr[validos]
+    if t_arr.size < 30:
+        return sin_datos
+
+    orden = np.argsort(t_arr)
+    t_arr = t_arr[orden]
+    b_arr = b_arr[orden]
+
+    dur_d = max(float(duracion_horas), 1.0) / 24.0
+    mitad_ev = max(1.5 / 24.0, 0.75 * dur_d)
+    en_evento = np.abs(t_arr - t_evento) <= mitad_ev
+    en_base = (np.abs(t_arr - t_evento) >= max(mitad_ev + 2.0 / 24.0, 6.0 / 24.0)) & (
+        np.abs(t_arr - t_evento) <= 36.0 / 24.0
+    )
+    if int(en_base.sum()) < 20:
+        en_base = ~en_evento
+    if int(en_evento.sum()) < 10 or int(en_base.sum()) < 20:
+        return sin_datos
+
+    b_base = b_arr[en_base]
+    med_base = float(np.median(b_base))
+    db = np.abs(np.diff(b_base))
+    if db.size == 0:
+        return sin_datos
+    sigma_hf = float(1.4826 * np.median(db) / np.sqrt(2.0))
+    if sigma_hf <= 0.0:
+        return sin_datos
+
+    p95_ev = float(np.percentile(b_arr[en_evento], 95))
+    delta_pos = p95_ev - med_base
+    z_pos = delta_pos / sigma_hf
+    delta_pct = (delta_pos / med_base * 100.0) if med_base != 0.0 else float("nan")
+    es_artefacto = bool(np.isfinite(z_pos) and z_pos >= max_z)
+
+    return {
+        "sap_bkg_z_pos": round(float(z_pos), 2),
+        "sap_bkg_delta_pct": round(float(delta_pct), 2) if np.isfinite(delta_pct) else float("nan"),
+        "posible_artefacto_fondo": es_artefacto,
+    }
+
+
 def extraer_features(
     registro_curva: dict[str, Any],
     recortar_bordes_dias: float = MARGEN_RECORTE_DIAS,
@@ -398,6 +484,11 @@ def extraer_features(
     )
     globales = calcular_estadisticas_globales(flujo_norm)
     evento = analizar_evento_principal(tiempo, flujo_norm)
+    fondo = calcular_metrica_fondo_sap_bkg(
+        registro_curva["lightcurve"],
+        t_evento=float(evento["t_evento_btjd"]),
+        duracion_horas=float(evento["duracion_horas"]),
+    )
     prof_sobre_iqr = (
         round(float(evento["profundidad_relativa"]) / float(globales["iqr"]), 3)
         if globales["iqr"] > 0
@@ -415,4 +506,5 @@ def extraer_features(
         "profundidad_sobre_iqr": prof_sobre_iqr,
         **globales,
         **evento,
+        **fondo,
     }

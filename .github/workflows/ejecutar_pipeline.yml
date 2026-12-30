@@ -1,6 +1,7 @@
 # Workflow de GitHub Actions para ejecutar el pipeline en la nube sin pantalla (headless).
-# Se dispara manualmente desde la pestaña "Actions" de GitHub (workflow_dispatch).
-# Incluye un cron semanal comentado listo para activar cuando quieras automatizarlo.
+# - Disparo manual desde la pestaña "Actions" de GitHub (workflow_dispatch).
+# - Cron semanal activo: cada lunes a las 06:00 UTC avanza automáticamente al próximo
+#   lote (--auto-siguiente) usando data/processed/progreso_campana.json.
 
 name: Ejecutar pipeline tess-transit-hunter
 
@@ -8,19 +9,19 @@ on:
   workflow_dispatch:
     inputs:
       sector:
-        description: "Sector de TESS a analizar"
+        description: "Sector de TESS (ej. '3', o 'auto' para continuar donde quedó)"
         required: false
-        default: "2"
+        default: "auto"
         type: string
       batch_size:
         description: "Cantidad de estrellas en el lote"
         required: false
-        default: "500"
+        default: "2000"
         type: string
       offset:
-        description: "Estrellas iniciales a saltar (para no repetir tandas)"
+        description: "Estrellas iniciales a saltar (o 'auto' para continuar sin repetir)"
         required: false
-        default: "2250"
+        default: "auto"
         type: string
       tmag_min:
         description: "Magnitud TESS mínima (evita estrellas saturadas)"
@@ -36,6 +37,11 @@ on:
         description: "Umbral mínimo profundidad / IQR (0 desactiva)"
         required: false
         default: "4.0"
+        type: string
+      max_sap_bkg_z:
+        description: "Veto de pico positivo en sap_bkg en sigmas HF (0 desactiva)"
+        required: false
+        default: "8.0"
         type: string
       max_prof:
         description: "Profundidad máxima relativa (0.03 = 3%, 0 desactiva)"
@@ -53,9 +59,9 @@ on:
         default: "6"
         type: string
 
-  # Cron semanal opcional (descomentar las dos líneas de abajo cuando quieras activarlo):
-  # schedule:
-  #   - cron: "0 6 * * 1"   # Todos los lunes a las 06:00 UTC
+  # Cron semanal automático para escalar hacia 30.000–50.000 estrellas sin duplicar lotes
+  schedule:
+    - cron: "0 6 * * 1"   # Todos los lunes a las 06:00 UTC
 
 # Permiso necesario para hacer commit y push de los resultados al propio repositorio
 permissions:
@@ -94,27 +100,36 @@ jobs:
           TMAG_MIN: ${{ inputs.tmag_min }}
           TMAG_MAX: ${{ inputs.tmag_max }}
           MIN_PROF_IQR: ${{ inputs.min_prof_iqr }}
+          MAX_SAP_BKG_Z: ${{ inputs.max_sap_bkg_z }}
           MAX_PROF: ${{ inputs.max_prof }}
           TOP_N: ${{ inputs.top_n }}
           WORKERS: ${{ inputs.workers }}
         run: |
-          python src/anomaly_detector.py \
-            --sector "${SECTOR:-2}" \
-            --batch-size "${BATCH_SIZE:-500}" \
-            --offset "${BATCH_OFFSET:-2250}" \
-            --tmag-min "${TMAG_MIN:-6.0}" \
-            --tmag-max "${TMAG_MAX:-10.0}" \
-            --min-prof-iqr "${MIN_PROF_IQR:-4.0}" \
-            --max-prof "${MAX_PROF:-0.03}" \
-            --top-n "${TOP_N:-20}" \
-            --workers "${WORKERS:-6}" \
+          ARGS=(
+            --batch-size "${BATCH_SIZE:-2000}"
+            --tmag-min "${TMAG_MIN:-6.0}"
+            --tmag-max "${TMAG_MAX:-10.0}"
+            --min-prof-iqr "${MIN_PROF_IQR:-4.0}"
+            --max-sap-bkg-z "${MAX_SAP_BKG_Z:-8.0}"
+            --max-prof "${MAX_PROF:-0.03}"
+            --top-n "${TOP_N:-20}"
+            --workers "${WORKERS:-6}"
             --append
+          )
+
+          if [ -z "${SECTOR:-}" ] || [ "${SECTOR}" = "auto" ] || [ -z "${BATCH_OFFSET:-}" ] || [ "${BATCH_OFFSET}" = "auto" ]; then
+            ARGS+=(--auto-siguiente)
+          else
+            ARGS+=(--sector "${SECTOR}" --offset "${BATCH_OFFSET}")
+          fi
+
+          python src/anomaly_detector.py "${ARGS[@]}"
 
       - name: Guardar reportes como artifact descargable
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: reportes-tess-s${{ inputs.sector || '2' }}-offset${{ inputs.offset || '2250' }}
+          name: reportes-tess-run-${{ github.run_number }}
           path: data/reports/
           if-no-files-found: ignore
           retention-days: 30
@@ -142,5 +157,9 @@ jobs:
             exit 0
           fi
 
-          git commit -m "chore(ci): resultados pipeline S${SECTOR:-2} offset=${BATCH_OFFSET:-2250}"
+          LABEL="auto"
+          if [ -n "${SECTOR:-}" ] && [ "${SECTOR}" != "auto" ] && [ -n "${BATCH_OFFSET:-}" ] && [ "${BATCH_OFFSET}" != "auto" ]; then
+            LABEL="S${SECTOR} offset=${BATCH_OFFSET}"
+          fi
+          git commit -m "chore(ci): resultados pipeline ${LABEL} (run #${GITHUB_RUN_NUMBER})"
           git push origin HEAD:main

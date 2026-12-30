@@ -80,6 +80,9 @@ COLUMNAS_CSV = [
     "num_eventos_similares",
     "es_evento_repetitivo",
     "separacion_min_eventos_dias",
+    "sap_bkg_z_pos",
+    "sap_bkg_delta_pct",
+    "posible_artefacto_fondo",
     "url_fuente",
     "grafico_reporte",
     "archivo_raw_local",
@@ -118,6 +121,9 @@ def cargar_configuracion() -> dict[str, Any]:
         in {"1", "true", "si", "sí", "yes"},
         "min_prof_iqr": float(os.getenv("MIN_PROF_IQR", "4.0")),
         "max_prof": float(os.getenv("MAX_PROF", "0.03")),
+        "max_sap_bkg_z": float(
+            os.getenv("MAX_SAP_BKG_Z", str(feature_extractor.MAX_SAP_BKG_Z_DEFAULT))
+        ),
         "mast_timeout": int(os.getenv("MAST_TIMEOUT_SEG", "45")),
         "max_workers": max(1, int(os.getenv("MAX_WORKERS", "6"))),
         "top_n_raw_save": int(os.getenv("TOP_N_RAW_SAVE", "20")),
@@ -307,6 +313,7 @@ def registrar_progreso_campana(progress_path: Path, registro_lote: dict[str, Any
         "total_escaneadas_ok": sum(int(l.get("escaneadas_ok", 0)) for l in lotes),
         "total_descartadas_repetitivas": sum(int(l.get("descartadas_repetitivas", 0)) for l in lotes),
         "total_descartadas_prof_iqr": sum(int(l.get("descartadas_prof_iqr", 0)) for l in lotes),
+        "total_descartadas_sap_bkg": sum(int(l.get("descartadas_sap_bkg", 0)) for l in lotes),
         "total_descartadas_prof_profunda": sum(int(l.get("descartadas_prof_profunda", 0)) for l in lotes),
         "total_sobrevivientes": sum(int(l.get("sobrevivientes", 0)) for l in lotes),
         "cantidad_lotes": len(lotes),
@@ -316,6 +323,44 @@ def registrar_progreso_campana(progress_path: Path, registro_lote: dict[str, Any
     progress_path.parent.mkdir(parents=True, exist_ok=True)
     progress_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
     return resumen
+
+
+def resolver_siguiente_lote(
+    progress_path: Path,
+    total_sector_fn: Any,
+    sector_inicial: int = 3,
+) -> tuple[int, int]:
+    """
+    Calcula automáticamente el próximo `(sector, offset)` pendiente leyendo
+    `data/processed/progreso_campana.json`.
+
+    - Toma el último lote registrado (mayor `sector`, mayor `offset`).
+    - Avanza a `offset + batch_size`.
+    - Si ya no quedan estrellas disponibles en ese sector (`next_offset >= total`),
+      pasa automáticamente al sector siguiente con `offset = 0`.
+    """
+    import json
+
+    if not progress_path.exists():
+        return sector_inicial, 0
+
+    try:
+        data = json.loads(progress_path.read_text(encoding="utf-8"))
+        lotes = data.get("lotes", [])
+    except (json.JSONDecodeError, OSError):
+        return sector_inicial, 0
+
+    if not lotes:
+        return sector_inicial, 0
+
+    max_sector = max(int(l["sector"]) for l in lotes)
+    lotes_sec = [l for l in lotes if int(l["sector"]) == max_sector]
+    next_offset = max(int(l["offset"]) + int(l["batch_size"]) for l in lotes_sec)
+
+    total_disponibles = int(total_sector_fn(max_sector))
+    if next_offset >= total_disponibles:
+        return max_sector + 1, 0
+    return max_sector, next_offset
 
 
 def _extraer_fondo_cielo(lc: lk.LightCurve) -> tuple[np.ndarray, np.ndarray] | None:
@@ -588,6 +633,17 @@ def parsear_args() -> argparse.Namespace:
         help="Profundidad máxima relativa (ej. 0.03 = 3%%) para descartar binarias eclipsantes profundas (0 desactiva).",
     )
     parser.add_argument(
+        "--max-sap-bkg-z",
+        type=float,
+        default=None,
+        help="Umbral máximo de pico positivo en sap_bkg (en sigmas HF; default 8.0, 0 desactiva el veto).",
+    )
+    parser.add_argument(
+        "--auto-siguiente",
+        action="store_true",
+        help="Avanza automáticamente al siguiente (sector, offset) según progreso_campana.json.",
+    )
+    parser.add_argument(
         "--append",
         action="store_true",
         help="Acumula sobrevivientes en monotransits_candidatos.csv sin borrar corridas previas.",
@@ -620,6 +676,9 @@ def main() -> None:
     tmag_max = args.tmag_max if args.tmag_max is not None else config["tmag_max"]
     min_prof_iqr = args.min_prof_iqr if args.min_prof_iqr is not None else config["min_prof_iqr"]
     max_prof = args.max_prof if args.max_prof is not None else config["max_prof"]
+    max_sap_bkg_z = (
+        args.max_sap_bkg_z if args.max_sap_bkg_z is not None else config["max_sap_bkg_z"]
+    )
     workers = max(1, args.workers if args.workers is not None else config["max_workers"])
     top_n_reports = args.top_n if args.top_n is not None else config["top_n_reports"]
     top_n_raw = args.top_n if args.top_n is not None else config["top_n_raw_save"]
@@ -652,6 +711,22 @@ def main() -> None:
             f"(origen={info_nasa['origen']})",
             flush=True,
         )
+        if args.auto_siguiente:
+            def _total_sector(sec_num: int) -> int:
+                _, info_tmp = batch_fetcher.obtener_lista_estrellas_sector(
+                    sector=sec_num,
+                    batch_size=1,
+                    offset=0,
+                    tmag_min=tmag_min,
+                    tmag_max=tmag_max,
+                    exclusiones=exclusiones,
+                    excluir_conocidos=excluir_conocidos,
+                )
+                return int(info_tmp["total_candidatas_tmag"])
+
+            sector, offset = resolver_siguiente_lote(config["progress_path"], _total_sector)
+            print(f"Modo --auto-siguiente: seleccionado Sector {sector:02d}, offset={offset}.", flush=True)
+
         estrellas, info_sector = batch_fetcher.obtener_lista_estrellas_sector(
             sector=sector,
             batch_size=batch_size,
@@ -666,7 +741,7 @@ def main() -> None:
         objetivos_por_tic = {e["tic_id"]: e for e in estrellas}
         print(
             f"Sector {sector:02d} (offset={offset}, {tmag_min} <= Tmag <= {tmag_max}, "
-            f"min_prof_iqr={min_prof_iqr}, max_prof={max_prof}, workers={workers}) | "
+            f"min_prof_iqr={min_prof_iqr}, max_sap_bkg_z={max_sap_bkg_z}, max_prof={max_prof}, workers={workers}) | "
             f"{excluidas_nasa} excluidas por NASA | "
             f"{len(urls_sector)} URLs directas STScI | "
             f"procesando {len(estrellas)} estrellas en memoria...\n",
@@ -691,6 +766,8 @@ def main() -> None:
     escaneadas_ok = len(filas_features)
     descartadas_rep = 0
     descartadas_iqr = 0
+    descartadas_sap_bkg = 0
+    sap_bkg_tics: list[str] = []
     descartadas_prof = 0
     eb_profundas_tics: list[str] = []
 
@@ -706,27 +783,30 @@ def main() -> None:
                 "tmag_min": tmag_min,
                 "tmag_max": tmag_max,
                 "min_prof_iqr": min_prof_iqr,
+                "max_sap_bkg_z": max_sap_bkg_z,
                 "max_prof": max_prof,
                 "excluidas_nasa": excluidas_nasa,
                 "escaneadas_ok": escaneadas_ok,
                 "descartadas_repetitivas": descartadas_rep,
                 "descartadas_prof_iqr": descartadas_iqr,
+                "descartadas_sap_bkg": descartadas_sap_bkg,
+                "sap_bkg_tics": sap_bkg_tics,
                 "descartadas_prof_profunda": descartadas_prof,
                 "eb_profundas_tics": eb_profundas_tics,
                 "sobrevivientes": sobrevivientes_n,
                 "candidatos_tics": tics_sobrevivientes,
-                "orden_embudo": "iqr_antes_repetitivas",
+                "orden_embudo": "iqr_rep_sap_bkg_prof",
                 "commit_hash": obtener_commit_git(),
                 "fecha_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             },
         )
         print(
-            f"Progreso campaña: {resumen_camp['total_escaneadas_ok']} / 10000 estrellas "
+            f"Progreso campaña: {resumen_camp['total_escaneadas_ok']} estrellas escaneadas "
             f"({resumen_camp['cantidad_lotes']} lote(s) registrados).",
             flush=True,
         )
 
-    # Primero filtramos por relación señal/ruido (prof/IQR) para no etiquetar
+    # 1. Filtramos primero por relación señal/ruido (prof/IQR) para no etiquetar
     # estrellas quietas o ruidosas como "repetitivas".
     if min_prof_iqr > 0.0:
         antes = len(filas_features)
@@ -744,6 +824,7 @@ def main() -> None:
             _guardar_avance(0, [])
             return
 
+    # 2. Excluimos señales repetitivas reales (Júpiteres calientes / binarias cortas).
     if filtrar_repetitivos:
         filas_unicas, filas_repetitivas = filtrar_eventos_repetitivos(filas_features)
         descartadas_rep = len(filas_repetitivas)
@@ -768,6 +849,36 @@ def main() -> None:
             _guardar_avance(0, [])
             return
 
+    # 3. Veto automático por pico/rampa positiva en el fondo del cielo (sap_bkg).
+    # Ignora muescas negativas PSF propias de eclipses reales y solo descarta excesos >= max_sap_bkg_z.
+    if max_sap_bkg_z > 0.0:
+        limpias_bkg = []
+        vetadas_bkg = []
+        for f in filas_features:
+            z_bkg = float(f.get("sap_bkg_z_pos", float("nan")))
+            if np.isfinite(z_bkg) and z_bkg >= max_sap_bkg_z:
+                vetadas_bkg.append(f)
+            else:
+                limpias_bkg.append(f)
+        descartadas_sap_bkg = len(vetadas_bkg)
+        sap_bkg_tics = [
+            f"TIC-{v['tic_id']} (z={float(v['sap_bkg_z_pos']):.1f}, prof={float(v['profundidad_relativa']) * 100:.2f}%)"
+            for v in vetadas_bkg
+        ]
+        if vetadas_bkg:
+            print(
+                f"Veto sap_bkg (z_pos >= {max_sap_bkg_z}): {descartadas_sap_bkg} artefacto(s) de fondo descartado(s):",
+                flush=True,
+            )
+            for desc in sap_bkg_tics[:10]:
+                print(f"  - {desc}", flush=True)
+        filas_features = limpias_bkg
+        if not filas_features:
+            print("\n[!] Todos los eventos únicos restantes fueron vetados por sap_bkg.")
+            _guardar_avance(0, [])
+            return
+
+    # 4. Separamos eclipses profundos (> max_prof) como probables binarias eclipsantes.
     if max_prof > 0.0:
         bajas = [f for f in filas_features if float(f.get("profundidad_relativa", 0.0)) <= max_prof]
         profundas = [f for f in filas_features if float(f.get("profundidad_relativa", 0.0)) > max_prof]
