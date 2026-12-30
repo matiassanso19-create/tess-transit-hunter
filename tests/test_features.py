@@ -266,19 +266,24 @@ def test_metrica_fondo_sap_bkg_distingue_artefacto_de_eclipse_real() -> None:
     assert res_pico["sap_bkg_z_pos"] > 20.0
     assert res_pico["posible_artefacto_fondo"] is True
 
-    # 2. Rampa fuerte de luz dispersa en borde de sector (tipo TIC-300039099) -> VETO
-    mask_borde = tiempo <= (t0 + 0.20)
-    t_borde = tiempo[mask_borde]
-    f_borde = flujo[mask_borde]
-    bkg_rampa = 2000.0 + rng.normal(0.0, 8.0, size=t_borde.size)
-    bkg_rampa += 500.0 * np.clip((t_borde - (t0 - 0.5)) / 0.7, 0.0, 1.0)
-    lc_rampa = lk.LightCurve(time=t_borde, flux=f_borde)
-    lc_rampa["sap_bkg"] = bkg_rampa
-    res_rampa = feature_extractor.calcular_metrica_fondo_sap_bkg(lc_rampa, t_evento=t0, duracion_horas=3.0)
-    assert res_rampa["sap_bkg_z_pos"] > 20.0
-    assert res_rampa["posible_artefacto_fondo"] is True
+    # 2. Loma/pico curvo de luz dispersa (tipo TIC-89545255 / TIC-350027679) -> VETO
+    bkg_loma = 2000.0 + rng.normal(0.0, 6.0, size=tiempo.size)
+    bkg_loma += 180.0 * np.exp(-0.5 * ((tiempo - t0) / 0.12) ** 2)
+    lc_loma = lk.LightCurve(time=tiempo, flux=flujo)
+    lc_loma["sap_bkg"] = bkg_loma
+    res_loma = feature_extractor.calcular_metrica_fondo_sap_bkg(lc_loma, t_evento=t0, duracion_horas=3.0)
+    assert res_loma["sap_bkg_z_pos"] > 20.0
+    assert res_loma["posible_artefacto_fondo"] is True
 
-    # 3. Muesca negativa PSF propia de eclipse real profundo (tipo TIC-69911347) -> NO VETA
+    # 3. Pendiente lineal lisa de luz dispersa (tipo TIC-279949020 S03 / TIC-3815360 S30) -> NO VETA
+    bkg_pendiente = 2100.0 + 1200.0 * (tiempo - t0) + rng.normal(0.0, 6.0, size=tiempo.size)
+    lc_pend = lk.LightCurve(time=tiempo, flux=flujo)
+    lc_pend["sap_bkg"] = bkg_pendiente
+    res_pend = feature_extractor.calcular_metrica_fondo_sap_bkg(lc_pend, t_evento=t0, duracion_horas=3.0)
+    assert res_pend["sap_bkg_z_pos"] < 5.0
+    assert res_pend["posible_artefacto_fondo"] is False
+
+    # 4. Muesca negativa PSF propia de eclipse real profundo (tipo TIC-69911347) -> NO VETA
     bkg_real = 2600.0 + rng.normal(0.0, 5.0, size=tiempo.size)
     bkg_real[np.abs(tiempo - t0) <= 0.08] -= 35.0
     lc_real = lk.LightCurve(time=tiempo, flux=flujo)
@@ -287,7 +292,7 @@ def test_metrica_fondo_sap_bkg_distingue_artefacto_de_eclipse_real() -> None:
     assert res_real["sap_bkg_z_pos"] < 5.0
     assert res_real["posible_artefacto_fondo"] is False
 
-    # 4. Curva sin columna sap_bkg -> NaN y NO veta
+    # 5. Curva sin columna sap_bkg -> NaN y NO veta
     lc_sin = lk.LightCurve(time=tiempo, flux=flujo)
     res_sin = feature_extractor.calcular_metrica_fondo_sap_bkg(lc_sin, t_evento=t0, duracion_horas=3.0)
     assert math.isnan(res_sin["sap_bkg_z_pos"])

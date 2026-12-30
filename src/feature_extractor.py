@@ -393,19 +393,22 @@ def calcular_metrica_fondo_sap_bkg(
     max_z: float = MAX_SAP_BKG_Z_DEFAULT,
 ) -> dict[str, Any]:
     """
-    Mide si el flujo de fondo del cielo (`sap_bkg`) presenta un **pico o rampa
-    positiva** significativa sobre `t_evento` respecto a su línea base local.
+    Mide si el flujo de fondo del cielo (`sap_bkg`) presenta un **pico o loma
+    positiva local** sobre `t_evento`, restando primero la **pendiente lineal
+    suave** de la base local (`detrend` lineal robusto de 2 pasadas).
 
-    Por qué solo positivo y con ruido de alta frecuencia (`sigma_hf`):
-    - Los eclipses reales profundos en estrellas brillantes producen una leve
-      muesca **negativa** espejo (~15–35 e⁻/s) en `sap_bkg` por las alas de la
-      PSF; usar solo el exceso positivo evita vetar eclipses verdaderos.
-    - La luz dispersa de la Tierra/Luna y el paso de objetos del Sistema Solar
-      generan subidas **positivas** marcadas (`25–623 σ` en los 5 falsos
-      positivos auditados de Sector 2, frente a `-0.9–2.4 σ` en los 8 eclipses
-      reales de Sectores 2–3).
-    - `sigma_hf = 1.4826 * median(|Δsap_bkg|) / sqrt(2)` mide el ruido real
-      cadencia a cadencia sin que una rampa lenta infle la escala.
+    Por qué detrend lineal + solo exceso positivo + ruido rápido (`sigma_hf`):
+    - Los eclipses reales profundos producen una leve muesca **negativa** espejo
+      (~15–35 e⁻/s) en `sap_bkg` por las alas de la PSF; evaluar solo el exceso
+      positivo evita vetar eclipses verdaderos.
+    - Las pendientes **lisas** de luz dispersa (ej. `TIC-279949020` S03 o
+      `TIC-3815360` S30) se cancelan al restar la recta local, rescatando
+      eclipses reales que caigan sobre una rampa suave.
+    - Los picos/lomas locales de asteroides, reflejos o luz dispersa abrupta
+      (ej. `TIC-43364525`, `TIC-89545255`, `TIC-117546826`, `TIC-350027679`,
+      `TIC-72669209`) siguen dando `25–172 σ` sobre el residuo lineal.
+    - `np.isfinite(flux)` excluye cadencias donde no hay dato de brillo válido,
+      evitando que `sap_bkg` fuera de la curva contamine la línea base.
 
     Si la curva no tiene `sap_bkg` o hay muy pocos puntos válidos, devuelve
     `NaN` y `posible_artefacto_fondo = False` (no veta a ciegas).
@@ -425,8 +428,9 @@ def calcular_metrica_fondo_sap_bkg(
         return sin_datos
 
     t_arr = np.asarray(lc.time.value, dtype=float)
+    f_arr = np.asarray(lc.flux.value, dtype=float)
     b_arr = np.asarray(lc[col_bkg].value, dtype=float)
-    validos = np.isfinite(t_arr) & np.isfinite(b_arr)
+    validos = np.isfinite(t_arr) & np.isfinite(f_arr) & np.isfinite(b_arr)
     t_arr = t_arr[validos]
     b_arr = b_arr[validos]
     if t_arr.size < 30:
@@ -447,6 +451,7 @@ def calcular_metrica_fondo_sap_bkg(
     if int(en_evento.sum()) < 10 or int(en_base.sum()) < 20:
         return sin_datos
 
+    t_base = t_arr[en_base] - t_evento
     b_base = b_arr[en_base]
     med_base = float(np.median(b_base))
     db = np.abs(np.diff(b_base))
@@ -456,8 +461,22 @@ def calcular_metrica_fondo_sap_bkg(
     if sigma_hf <= 0.0:
         return sin_datos
 
-    p95_ev = float(np.percentile(b_arr[en_evento], 95))
-    delta_pos = p95_ev - med_base
+    # Ajuste lineal robusto (2 pasadas con clipping 3*MAD) para descontar pendientes lisas
+    if np.ptp(t_base) > 0.0:
+        coef = np.polyfit(t_base, b_base, 1)
+        resid_b = b_base - np.polyval(coef, t_base)
+        med_r = float(np.median(resid_b))
+        mad_r = float(np.median(np.abs(resid_b - med_r)))
+        if mad_r > 0.0:
+            inliers = np.abs(resid_b - med_r) <= 3.0 * 1.4826 * mad_r
+            if int(inliers.sum()) >= 15 and np.ptp(t_base[inliers]) > 0.0:
+                coef = np.polyfit(t_base[inliers], b_base[inliers], 1)
+        tendencia_ev = np.polyval(coef, t_arr[en_evento] - t_evento)
+    else:
+        tendencia_ev = med_base
+
+    resid_ev = b_arr[en_evento] - tendencia_ev
+    delta_pos = float(np.percentile(resid_ev, 95))
     z_pos = delta_pos / sigma_hf
     delta_pct = (delta_pos / med_base * 100.0) if med_base != 0.0 else float("nan")
     es_artefacto = bool(np.isfinite(z_pos) and z_pos >= max_z)
