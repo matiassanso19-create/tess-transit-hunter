@@ -110,9 +110,9 @@ def cargar_configuracion() -> dict[str, Any]:
         "csv_path": processed_dir / NOMBRE_CSV_SALIDA,
         "progress_path": processed_dir / "progreso_campana.json",
         "cache_path": cache_path,
-        "sector": int(os.getenv("TESS_SECTOR", "2")),
+        "sector": int(s) if (s := os.getenv("TESS_SECTOR", "").strip()).isdigit() else 2,
         "batch_size": int(os.getenv("BATCH_SIZE", "250")),
-        "batch_offset": int(os.getenv("BATCH_OFFSET", "0")),
+        "batch_offset": int(o) if (o := os.getenv("BATCH_OFFSET", "").strip()).isdigit() else 0,
         "tmag_min": float(os.getenv("TMAG_MIN", "6.0")),
         "tmag_max": float(os.getenv("TMAG_MAX", "10.0")),
         "excluir_conocidos": os.getenv("EXCLUIR_CONOCIDOS", "true").strip().lower()

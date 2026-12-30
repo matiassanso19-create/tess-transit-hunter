@@ -94,9 +94,9 @@ jobs:
       - name: Ejecutar pipeline principal (headless)
         env:
           MPLBACKEND: Agg
-          SECTOR: ${{ inputs.sector }}
+          INPUT_SECTOR: ${{ inputs.sector }}
           BATCH_SIZE: ${{ inputs.batch_size }}
-          BATCH_OFFSET: ${{ inputs.offset }}
+          INPUT_OFFSET: ${{ inputs.offset }}
           TMAG_MIN: ${{ inputs.tmag_min }}
           TMAG_MAX: ${{ inputs.tmag_max }}
           MIN_PROF_IQR: ${{ inputs.min_prof_iqr }}
@@ -117,10 +117,10 @@ jobs:
             --append
           )
 
-          if [ -z "${SECTOR:-}" ] || [ "${SECTOR}" = "auto" ] || [ -z "${BATCH_OFFSET:-}" ] || [ "${BATCH_OFFSET}" = "auto" ]; then
+          if [ -z "${INPUT_SECTOR:-}" ] || [ "${INPUT_SECTOR}" = "auto" ] || [ -z "${INPUT_OFFSET:-}" ] || [ "${INPUT_OFFSET}" = "auto" ]; then
             ARGS+=(--auto-siguiente)
           else
-            ARGS+=(--sector "${SECTOR}" --offset "${BATCH_OFFSET}")
+            ARGS+=(--sector "${INPUT_SECTOR}" --offset "${INPUT_OFFSET}")
           fi
 
           python src/anomaly_detector.py "${ARGS[@]}"
